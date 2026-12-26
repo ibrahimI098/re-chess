@@ -33,6 +33,106 @@ interface LichessUserResponse {
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const LICHESS_OAUTH_SESSION_KEY = 'rechess_lichess_pkce_v1'
 const LICHESS_OAUTH_CLIENT_ID = 'rechess-studio-web'
+const DEFAULT_FETCH_TIMEOUT_MS = 10000
+
+let inFlightLichessOAuthPromise: Promise<LinkedChessAccount | null> | null = null
+let inFlightLichessOAuthClearTimer: ReturnType<typeof setTimeout> | null = null
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  apiLabel: string,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort()
+        }, timeoutMs)
+      : null
+
+  try {
+    return await fetch(url, controller ? { ...init, signal: controller.signal } : init)
+  } catch (err) {
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      (err as { name?: string }).name === 'AbortError'
+    ) {
+      throw new Error(`${apiLabel} request timed out. Please try again.`)
+    }
+    throw new Error(
+      `Unable to reach ${apiLabel}. Check your internet connection and try again.`
+    )
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
+async function parseJsonSafely<T>(res: Response, apiLabel: string): Promise<T> {
+  try {
+    return (await res.json()) as T
+  } catch {
+    throw new Error(`${apiLabel} returned an unexpected response. Please try again.`)
+  }
+}
+
+function readSessionStorageItem(key: string): string | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null
+    return sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeSessionStorageItem(key: string, value: string): void {
+  try {
+    if (typeof sessionStorage === 'undefined') {
+      throw new Error('Browser session storage is unavailable.')
+    }
+    sessionStorage.setItem(key, value)
+  } catch {
+    throw new Error(
+      'Unable to start Lichess OAuth because browser session storage is blocked. Try Option 2 (Profile Bio code) instead.'
+    )
+  }
+}
+
+function removeSessionStorageItem(key: string): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(key)
+    }
+  } catch {
+    // Ignore restricted storage cleanup errors
+  }
+}
+
+function stripLichessOAuthParamsFromUrl(): void {
+  if (typeof window === 'undefined' || !window.history || !window.location) return
+  try {
+    const url = new URL(window.location.href)
+    let changed = false
+    for (const key of ['code', 'state', 'error', 'error_description']) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key)
+        changed = true
+      }
+    }
+    if (changed) {
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
+    }
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
+function isValidRating(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0
+}
 
 /**
  * Generates a deterministic per-UID verification code (`RECHESS-XXXXXX`).
@@ -70,9 +170,10 @@ export async function fetchChessDotComRating(
   const clean = username.trim().toLowerCase()
   if (!clean) throw new Error('Enter a Chess.com username first.')
 
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://api.chess.com/pub/player/${encodeURIComponent(clean)}/stats`,
-    { cache: 'no-store' }
+    { cache: 'no-store' },
+    'Chess.com'
   )
   if (res.status === 404) {
     throw new Error(`Chess.com player "${clean}" was not found.`)
@@ -81,14 +182,14 @@ export async function fetchChessDotComRating(
     throw new Error(`Chess.com API returned HTTP ${res.status}.`)
   }
 
-  const data = (await res.json()) as ChessComStatsResponse
+  const data = await parseJsonSafely<ChessComStatsResponse>(res, 'Chess.com')
   const rating =
-    data.chess_rapid?.last?.rating ??
-    data.chess_blitz?.last?.rating ??
-    data.chess_bullet?.last?.rating ??
-    data.tactics?.highest?.rating
+    data?.chess_rapid?.last?.rating ??
+    data?.chess_blitz?.last?.rating ??
+    data?.chess_bullet?.last?.rating ??
+    data?.tactics?.highest?.rating
 
-  if (!rating || typeof rating !== 'number') {
+  if (!isValidRating(rating)) {
     throw new Error(
       `Found "${clean}" on Chess.com, but no rated Rapid/Blitz/Bullet stats yet.`
     )
@@ -103,14 +204,16 @@ export async function fetchChessDotComRating(
 }
 
 export async function fetchLichessRating(
-  username: string
+  username: string,
+  options?: { fallbackRating?: number }
 ): Promise<LinkedChessAccount> {
   const clean = username.trim()
   if (!clean) throw new Error('Enter a Lichess username first.')
 
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://lichess.org/api/user/${encodeURIComponent(clean)}`,
-    { headers: { Accept: 'application/json' }, cache: 'no-store' }
+    { headers: { Accept: 'application/json' }, cache: 'no-store' },
+    'Lichess'
   )
   if (res.status === 404) {
     throw new Error(`Lichess player "${clean}" was not found.`)
@@ -119,29 +222,35 @@ export async function fetchLichessRating(
     throw new Error(`Lichess API returned HTTP ${res.status}.`)
   }
 
-  const data = (await res.json()) as LichessUserResponse
-  const rating = extractLichessRating(data)
+  const data = await parseJsonSafely<LichessUserResponse>(res, 'Lichess')
+  const extracted = extractLichessRating(data)
+  const rating = isValidRating(extracted)
+    ? extracted
+    : isValidRating(options?.fallbackRating)
+      ? options.fallbackRating
+      : undefined
 
-  if (!rating || typeof rating !== 'number') {
+  if (!isValidRating(rating)) {
     throw new Error(`Found "${clean}" on Lichess, but no rated games exist yet.`)
   }
 
   return {
     platform: 'lichess',
-    username: data.username ?? clean,
+    username: data?.username ?? clean,
     rating: Math.round(rating),
     syncedAt: new Date().toISOString(),
   }
 }
 
-function extractLichessRating(data: LichessUserResponse): number | undefined {
-  return (
-    data.perfs?.rapid?.rating ??
-    data.perfs?.blitz?.rating ??
-    data.perfs?.classical?.rating ??
-    data.perfs?.bullet?.rating ??
-    data.perfs?.puzzle?.rating
-  )
+function extractLichessRating(data: LichessUserResponse | null | undefined): number | undefined {
+  const candidates = [
+    data?.perfs?.rapid?.rating,
+    data?.perfs?.blitz?.rating,
+    data?.perfs?.classical?.rating,
+    data?.perfs?.bullet?.rating,
+    data?.perfs?.puzzle?.rating,
+  ]
+  return candidates.find((r): r is number => isValidRating(r))
 }
 
 /**
@@ -156,9 +265,10 @@ export async function verifyAndFetchChessDotComAccount(
   if (!clean) throw new Error('Enter your Chess.com username first.')
 
   const expectedCode = generateOwnershipChallengeCode(ownerUid, 'chess.com', clean)
-  const profileRes = await fetch(
+  const profileRes = await fetchWithTimeout(
     `https://api.chess.com/pub/player/${encodeURIComponent(clean)}`,
-    { cache: 'no-store' }
+    { cache: 'no-store' },
+    'Chess.com'
   )
   if (profileRes.status === 404) {
     throw new Error(`Chess.com player "${clean}" was not found.`)
@@ -167,8 +277,8 @@ export async function verifyAndFetchChessDotComAccount(
     throw new Error(`Chess.com Profile API returned HTTP ${profileRes.status}.`)
   }
 
-  const profileData = (await profileRes.json()) as ChessComProfileResponse
-  const searchableText = `${profileData.location ?? ''} ${profileData.name ?? ''}`.toUpperCase()
+  const profileData = await parseJsonSafely<ChessComProfileResponse>(profileRes, 'Chess.com')
+  const searchableText = `${profileData?.location ?? ''} ${profileData?.name ?? ''}`.toUpperCase()
   if (!searchableText.includes(expectedCode.toUpperCase())) {
     throw new Error(
       `Verification code "${expectedCode}" was not found in @${clean}'s Chess.com Location or Name yet. Paste "${expectedCode}" into Chess.com → Settings → Profile → Location, click Save, and try again.`
@@ -196,9 +306,10 @@ export async function verifyAndFetchLichessByBio(
   if (!clean) throw new Error('Enter your Lichess username first.')
 
   const expectedCode = generateOwnershipChallengeCode(ownerUid, 'lichess', clean)
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://lichess.org/api/user/${encodeURIComponent(clean)}`,
-    { headers: { Accept: 'application/json' }, cache: 'no-store' }
+    { headers: { Accept: 'application/json' }, cache: 'no-store' },
+    'Lichess'
   )
   if (res.status === 404) {
     throw new Error(`Lichess player "${clean}" was not found.`)
@@ -207,22 +318,22 @@ export async function verifyAndFetchLichessByBio(
     throw new Error(`Lichess API returned HTTP ${res.status}.`)
   }
 
-  const data = (await res.json()) as LichessUserResponse
-  const searchable = `${data.profile?.bio ?? ''} ${data.profile?.realName ?? ''} ${data.profile?.location ?? ''}`.toUpperCase()
+  const data = await parseJsonSafely<LichessUserResponse>(res, 'Lichess')
+  const searchable = `${data?.profile?.bio ?? ''} ${data?.profile?.realName ?? ''} ${data?.profile?.location ?? ''}`.toUpperCase()
   if (!searchable.includes(expectedCode.toUpperCase())) {
     throw new Error(
-      `Verification code "${expectedCode}" was not found in @${data.username ?? clean}'s Lichess Profile Bio yet. Paste "${expectedCode}" into Lichess → Preferences → Profile → Bio and click Submit, or use Sign in with Lichess (OAuth 2.0).`
+      `Verification code "${expectedCode}" was not found in @${data?.username ?? clean}'s Lichess Profile Bio yet. Paste "${expectedCode}" into Lichess → Preferences → Profile → Bio and click Submit, or use Sign in with Lichess (OAuth 2.0).`
     )
   }
 
   const rating = extractLichessRating(data)
-  if (!rating || typeof rating !== 'number') {
+  if (!isValidRating(rating)) {
     throw new Error(`Found "${clean}" on Lichess, but no rated games exist yet.`)
   }
 
   return {
     platform: 'lichess',
-    username: data.username ?? clean,
+    username: data?.username ?? clean,
     rating: Math.round(rating),
     syncedAt: new Date().toISOString(),
     verified: true,
@@ -240,12 +351,20 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 function randomUrlSafeString(length: number): string {
+  if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+    throw new Error('Secure random generator is unavailable in this browser context.')
+  }
   const bytes = new Uint8Array(length)
   crypto.getRandomValues(bytes)
   return toBase64Url(bytes).slice(0, length)
 }
 
 async function computeS256Challenge(verifier: string): Promise<string> {
+  if (typeof crypto === 'undefined' || !crypto.subtle || typeof crypto.subtle.digest !== 'function') {
+    throw new Error(
+      'Lichess OAuth requires a secure HTTPS (or localhost) connection. Use Option 2 (Profile Bio verification code) instead.'
+    )
+  }
   const digest = await crypto.subtle.digest(
     'SHA-256',
     new TextEncoder().encode(verifier)
@@ -262,13 +381,23 @@ interface PendingLichessOAuth {
 
 export function hasPendingLichessOAuthCallback(): boolean {
   if (typeof window === 'undefined') return false
-  const stored = sessionStorage.getItem(LICHESS_OAUTH_SESSION_KEY)
+  const stored = readSessionStorageItem(LICHESS_OAUTH_SESSION_KEY)
   if (!stored) return false
-  const params = new URLSearchParams(window.location.search)
-  return params.has('code') || params.has('error')
+  try {
+    const params = new URLSearchParams(window.location.search)
+    return params.has('code') || params.has('error')
+  } catch {
+    return false
+  }
 }
 
 export async function startLichessOAuthFlow(ownerUid: string): Promise<void> {
+  if (inFlightLichessOAuthClearTimer !== null) {
+    clearTimeout(inFlightLichessOAuthClearTimer)
+    inFlightLichessOAuthClearTimer = null
+  }
+  inFlightLichessOAuthPromise = null
+
   const codeVerifier = randomUrlSafeString(64)
   const codeChallenge = await computeS256Challenge(codeVerifier)
   const state = randomUrlSafeString(24)
@@ -280,7 +409,7 @@ export async function startLichessOAuthFlow(ownerUid: string): Promise<void> {
     redirectUri,
     ownerUid,
   }
-  sessionStorage.setItem(LICHESS_OAUTH_SESSION_KEY, JSON.stringify(pending))
+  writeSessionStorageItem(LICHESS_OAUTH_SESSION_KEY, JSON.stringify(pending))
 
   const authUrl = new URL('https://lichess.org/oauth')
   authUrl.searchParams.set('response_type', 'code')
@@ -293,19 +422,11 @@ export async function startLichessOAuthFlow(ownerUid: string): Promise<void> {
   window.location.assign(authUrl.toString())
 }
 
-export async function completeLichessOAuthCallback(
-  currentUid: string
-): Promise<LinkedChessAccount | null> {
-  if (typeof window === 'undefined') return null
-  const raw = sessionStorage.getItem(LICHESS_OAUTH_SESSION_KEY)
-  const params = new URLSearchParams(window.location.search)
-  if (!raw || (!params.has('code') && !params.has('error'))) {
-    return null
-  }
-
-  sessionStorage.removeItem(LICHESS_OAUTH_SESSION_KEY)
-  window.history.replaceState({}, '', window.location.pathname)
-
+async function runLichessOAuthCallbackExchange(
+  currentUid: string,
+  rawPending: string,
+  params: URLSearchParams
+): Promise<LinkedChessAccount> {
   const errParam = params.get('error')
   if (errParam) {
     throw new Error(
@@ -313,42 +434,66 @@ export async function completeLichessOAuthCallback(
     )
   }
 
-  const pending = JSON.parse(raw) as PendingLichessOAuth
+  let pending: Partial<PendingLichessOAuth>
+  try {
+    const parsed = JSON.parse(rawPending) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('invalid')
+    }
+    pending = parsed as Partial<PendingLichessOAuth>
+  } catch {
+    throw new Error('Lichess OAuth session expired or was corrupted. Please try again.')
+  }
+
   const code = params.get('code')
   const state = params.get('state')
-  if (!code || state !== pending.state) {
+  if (
+    !code ||
+    !pending.state ||
+    !pending.codeVerifier ||
+    !pending.redirectUri ||
+    state !== pending.state
+  ) {
     throw new Error('Lichess OAuth state verification failed. Please try again.')
   }
 
-  const tokenRes = await fetch('https://lichess.org/api/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'authorization_code',
-      client_id: LICHESS_OAUTH_CLIENT_ID,
-      code,
-      code_verifier: pending.codeVerifier,
-      redirect_uri: pending.redirectUri,
-    }),
-  })
+  const tokenRes = await fetchWithTimeout(
+    'https://lichess.org/api/token',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: LICHESS_OAUTH_CLIENT_ID,
+        code,
+        code_verifier: pending.codeVerifier,
+        redirect_uri: pending.redirectUri,
+      }),
+    },
+    'Lichess'
+  )
   if (!tokenRes.ok) {
     throw new Error(`Lichess token exchange failed (HTTP ${tokenRes.status}).`)
   }
-  const tokenData = (await tokenRes.json()) as { access_token?: string }
-  if (!tokenData.access_token) {
+  const tokenData = await parseJsonSafely<{ access_token?: string }>(tokenRes, 'Lichess')
+  if (!tokenData?.access_token) {
     throw new Error('Lichess did not return an access token.')
   }
 
-  const accountRes = await fetch('https://lichess.org/api/account', {
-    headers: {
-      Accept: 'application/json',
-      Authorization: `Bearer ${tokenData.access_token}`,
+  const accountRes = await fetchWithTimeout(
+    'https://lichess.org/api/account',
+    {
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${tokenData.access_token}`,
+      },
     },
-  })
+    'Lichess'
+  )
   if (!accountRes.ok) {
     throw new Error(`Could not fetch Lichess account (HTTP ${accountRes.status}).`)
   }
-  const user = (await accountRes.json()) as LichessUserResponse
+  const user = await parseJsonSafely<LichessUserResponse>(accountRes, 'Lichess')
 
   // Best-effort revoke since we only need one-time identity verification
   void fetch('https://lichess.org/api/token', {
@@ -357,7 +502,7 @@ export async function completeLichessOAuthCallback(
   }).catch(() => undefined)
 
   const rating = extractLichessRating(user) ?? 1200
-  const username = user.username || user.id
+  const username = user?.username || user?.id
   if (!username) {
     throw new Error('Lichess account response was missing username.')
   }
@@ -369,8 +514,50 @@ export async function completeLichessOAuthCallback(
     syncedAt: new Date().toISOString(),
     verified: true,
     verificationMethod: 'lichess-oauth',
-    ownerUid: currentUid || pending.ownerUid,
+    ownerUid: currentUid || pending.ownerUid || '',
   }
+}
+
+export async function completeLichessOAuthCallback(
+  currentUid: string
+): Promise<LinkedChessAccount | null> {
+  if (typeof window === 'undefined') return null
+  if (inFlightLichessOAuthPromise) {
+    return inFlightLichessOAuthPromise
+  }
+
+  const raw = readSessionStorageItem(LICHESS_OAUTH_SESSION_KEY)
+  let params: URLSearchParams
+  try {
+    params = new URLSearchParams(window.location.search)
+  } catch {
+    return null
+  }
+  if (!raw || (!params.has('code') && !params.has('error'))) {
+    return null
+  }
+
+  removeSessionStorageItem(LICHESS_OAUTH_SESSION_KEY)
+  stripLichessOAuthParamsFromUrl()
+
+  // Share the in-flight exchange across React <StrictMode> double-mounts
+  const exchangePromise = runLichessOAuthCallbackExchange(currentUid, raw, params)
+  inFlightLichessOAuthPromise = exchangePromise
+  exchangePromise
+    .catch(() => undefined)
+    .finally(() => {
+      if (inFlightLichessOAuthClearTimer !== null) {
+        clearTimeout(inFlightLichessOAuthClearTimer)
+      }
+      inFlightLichessOAuthClearTimer = setTimeout(() => {
+        if (inFlightLichessOAuthPromise === exchangePromise) {
+          inFlightLichessOAuthPromise = null
+        }
+        inFlightLichessOAuthClearTimer = null
+      }, 1500)
+    })
+
+  return exchangePromise
 }
 
 export async function refreshVerifiedChessRating(
@@ -383,7 +570,12 @@ export async function refreshVerifiedChessRating(
   const fresh =
     linked.platform === 'chess.com'
       ? await fetchChessDotComRating(linked.username)
-      : await fetchLichessRating(linked.username)
+      : await fetchLichessRating(
+          linked.username,
+          linked.verificationMethod === 'lichess-oauth'
+            ? { fallbackRating: isValidRating(linked.rating) ? linked.rating : 1200 }
+            : undefined
+        )
   const fallbackMethod: VerificationMethod =
     linked.platform === 'chess.com' ? 'chesscom-profile-code' : 'lichess-profile-code'
   return {

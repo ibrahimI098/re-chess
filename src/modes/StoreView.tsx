@@ -691,7 +691,15 @@ export function StoreView({
               </div>
               <p className="text-xs text-stone-400 max-w-sm mx-auto">
                 {searchQuery.trim()
-                  ? `Nothing found for "${searchQuery.trim()}" in ${activeCategory}.`
+                  ? `Nothing found for "${searchQuery.trim()}" in ${
+                      activeCategory === 'pieces'
+                        ? 'Pieces'
+                        : activeCategory === 'boards'
+                          ? 'Boards'
+                          : activeCategory === 'fx'
+                            ? 'Lock-In FX'
+                            : '3D Environments'
+                    }.`
                   : filterMode === 'owned'
                     ? 'You have not unlocked any items in this filter yet — switch to All to preview everything!'
                     : 'You already own every item in this category!'}

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CustomBlueprintItem, GhostChallengePayload, TargetCellSpec } from '../../types/game'
+import { blendHex } from '../boardContrast'
 import {
   clearChallengeFromUrl,
   decodeChallengeFromUrl,
@@ -155,10 +156,69 @@ describe('challengeUrl (subpath-safe encoding & decoding)', () => {
     expect(decoded).toEqual(SAMPLE_CUSTOM_BLUEPRINT)
   })
 
-  it('returns null gracefully for invalid or malformed tokens', () => {
+  it('returns null gracefully for invalid, malformed, or type-corrupted tokens', () => {
     expect(decodeChallengeFromUrl('?challenge=not_valid_base64!!!')).toBeNull()
     expect(decodeCustomBlueprintFromUrl('?blueprint=%%%')).toBeNull()
     expect(decodeChallengeFromUrl('?other=123')).toBeNull()
+
+    const encodeRaw = (obj: unknown) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(obj))
+      let bin = ''
+      bytes.forEach((b) => {
+        bin += String.fromCharCode(b)
+      })
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    }
+
+    // Malformed ?challenge= payloads: null ghostMoves entry, invalid plyCount, invalid targetMode
+    expect(
+      decodeChallengeFromUrl(
+        `?challenge=${encodeRaw({
+          ...SAMPLE_GHOST_PAYLOAD,
+          ghostMoves: [null],
+        })}`
+      )
+    ).toBeNull()
+    expect(
+      decodeChallengeFromUrl(
+        `?challenge=${encodeRaw({
+          ...SAMPLE_GHOST_PAYLOAD,
+          plyCount: -3,
+        })}`
+      )
+    ).toBeNull()
+    expect(
+      decodeChallengeFromUrl(
+        `?challenge=${encodeRaw({
+          ...SAMPLE_GHOST_PAYLOAD,
+          targetMode: 'invalid-mode',
+        })}`
+      )
+    ).toBeNull()
+
+    // Malformed ?blueprint= payloads: non-string title, illegal chess SAN move
+    expect(
+      decodeCustomBlueprintFromUrl(
+        `?blueprint=${encodeRaw({
+          ...SAMPLE_CUSTOM_BLUEPRINT,
+          title: { nested: 'boom' },
+        })}`
+      )
+    ).toBeNull()
+    expect(
+      decodeCustomBlueprintFromUrl(
+        `?blueprint=${encodeRaw({
+          ...SAMPLE_CUSTOM_BLUEPRINT,
+          movesSan: ['INVALID_MOVE'],
+        })}`
+      )
+    ).toBeNull()
+  })
+
+  it('expands 3-char hex shorthand and clamps alpha cleanly in blendHex', () => {
+    expect(blendHex('#fff', '#000', 0.5)).toBe('#808080')
+    expect(blendHex('#fff', '#000', 1.5)).toBe('#000000')
+    expect(blendHex('#fff', '#000', -0.5)).toBe('#ffffff')
   })
 })
 

@@ -693,6 +693,9 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     createBoardSnapshot(chess)
   )
   const prevMatchedRef = useRef<Set<Square>>(new Set(matchedSquares))
+  const prevAnimatedMoveSigRef = useRef<string>(
+    lastMove ? `${chess.fen()}|${lastMove.from}|${lastMove.to}` : ''
+  )
 
   const interaction = useBoardInteraction({
     chess,
@@ -1075,6 +1078,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     let hoveredInteractiveSq: Square | null = null
     let downX = 0
     let downY = 0
+    let activePointerId: number | null = null
     let pointerActive = false
 
     const updateNdc = (e: PointerEvent) => {
@@ -1088,6 +1092,8 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     }
 
     const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 || activePointerId !== null) return
+      activePointerId = e.pointerId
       downX = e.clientX
       downY = e.clientY
     }
@@ -1101,9 +1107,16 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     const onPointerLeave = () => {
       pointerActive = false
       hoverDirty = false
+      activePointerId = null
       hoveredInteractiveSq = null
       hoverMesh.visible = false
       renderer.domElement.style.cursor = 'default'
+    }
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (activePointerId === e.pointerId) {
+        activePointerId = null
+      }
     }
 
     const pickSquare = (): Square | null => {
@@ -1124,17 +1137,33 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     }
 
     const onPointerUp = (e: PointerEvent) => {
+      if (e.button !== 0 || activePointerId === null || e.pointerId !== activePointerId) {
+        return
+      }
+      activePointerId = null
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 14) return
       if (!updateNdc(e)) return
       const sq = pickSquare()
       if (sq) handleClickRef.current(sq)
     }
 
+    let rafId = 0
+    let contextLost = false
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault()
+      contextLost = true
+      window.cancelAnimationFrame(rafId)
+      setWebglUnsupported(true)
+    }
+
     renderer.domElement.style.cursor = 'default'
     renderer.domElement.addEventListener('pointerdown', onPointerDown)
     renderer.domElement.addEventListener('pointermove', onPointerMove)
     renderer.domElement.addEventListener('pointerleave', onPointerLeave)
+    renderer.domElement.addEventListener('pointercancel', onPointerCancel)
     renderer.domElement.addEventListener('pointerup', onPointerUp)
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false)
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'
@@ -1155,12 +1184,12 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
         : null
     resizeObserver?.observe(container)
 
-    let rafId = 0
     let prevFrameMs = performance.now()
     const rimColorSelected = new THREE.Color('#fde68a')
     const rimColorHover = new THREE.Color('#fff4d6')
 
     const renderFrame = (nowMs: number) => {
+      if (contextLost) return
       rafId = window.requestAnimationFrame(renderFrame)
       if (document.hidden) {
         prevFrameMs = nowMs
@@ -1183,8 +1212,15 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       cur.zoom += (tgt.zoom - cur.zoom) * lerpAmt
       applySphericalCamera(camera, orientationRef.current, cur)
 
-      // Frame-throttled hover detection with luminance-adaptive highlight
-      if (hoverDirty && pointerActive) {
+      // Frame-throttled hover detection with luminance-adaptive highlight (interactive boards only)
+      if (!interactiveRef.current) {
+        if (hoverMesh.visible || hoveredInteractiveSq !== null) {
+          hoverDirty = false
+          hoveredInteractiveSq = null
+          hoverMesh.visible = false
+          renderer.domElement.style.cursor = 'default'
+        }
+      } else if (hoverDirty && pointerActive) {
         hoverDirty = false
         const hoveredSq = pickSquare()
         if (hoveredSq) {
@@ -1195,13 +1231,10 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
           hoverMesh.visible = true
           const owner = pieceOwnersRef.current.get(hoveredSq)
           const hasSelected = Boolean(selectedSquareRef.current)
-          const isOwnPiece = interactiveRef.current && owner === turnRef.current
+          const isOwnPiece = owner === turnRef.current
           hoveredInteractiveSq = isOwnPiece ? hoveredSq : null
           renderer.domElement.style.cursor =
-            interactiveRef.current &&
-            (owner === turnRef.current || hasSelected)
-              ? 'pointer'
-              : 'default'
+            owner === turnRef.current || hasSelected ? 'pointer' : 'default'
         } else {
           hoveredInteractiveSq = null
           hoverMesh.visible = false
@@ -1355,12 +1388,15 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     rafId = window.requestAnimationFrame(renderFrame)
 
     return () => {
+      contextLost = true
       window.cancelAnimationFrame(rafId)
       resizeObserver?.disconnect()
       renderer.domElement.removeEventListener('pointerdown', onPointerDown)
       renderer.domElement.removeEventListener('pointermove', onPointerMove)
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave)
+      renderer.domElement.removeEventListener('pointercancel', onPointerCancel)
       renderer.domElement.removeEventListener('pointerup', onPointerUp)
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false)
 
       disposeGroupContents(coordsGroup)
       disposeGroupContents(piecesGroup)
@@ -1406,6 +1442,10 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
 
       for (const geo of instanceGeos) geo.dispose()
       for (const mat of instanceMats) mat.dispose()
+      hemiLight.dispose()
+      keyLight.dispose()
+      fillLight.dispose()
+      selectionRimLight.dispose()
       envRenderTarget.dispose()
 
       renderer.dispose()
@@ -1660,14 +1700,19 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
   // Rebuild 3D pieces on board position / skin change + animate move & captures
   useEffect(() => {
     const handles = sceneRef.current
+    const moveSig = lastMove ? `${fen}|${lastMove.from}|${lastMove.to}` : ''
     if (!handles) {
       prevBoardRef.current = createBoardSnapshot(chess)
+      prevAnimatedMoveSigRef.current = moveSig
       return
     }
 
     const prevSnap = prevBoardRef.current
     const currentSnap = createBoardSnapshot(chess)
     prevBoardRef.current = currentSnap
+
+    const isFreshMove = Boolean(moveSig && moveSig !== prevAnimatedMoveSigRef.current)
+    prevAnimatedMoveSigRef.current = moveSig
 
     const newOwners = new Map<Square, Color>()
     for (const [sq, val] of currentSnap.entries()) {
@@ -1678,8 +1723,8 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     const reduceMotion = prefersReducedMotion()
     const now = performance.now()
 
-    // Spawn capture shrink+fade effect if opposing piece was just captured
-    if (lastMove && !reduceMotion) {
+    // Spawn capture shrink+fade effect if opposing piece was just captured on a fresh move
+    if (lastMove && isFreshMove && !reduceMotion) {
       const prevTarget = prevSnap.get(lastMove.to)
       const nowTarget = currentSnap.get(lastMove.to)
       if (prevTarget && nowTarget && prevTarget.color !== nowTarget.color) {
@@ -1726,7 +1771,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       markPieceTreeShared(group, sq)
       const { x, z } = squareToWorld(sq)
 
-      if (lastMove && lastMove.to === sq && !reduceMotion) {
+      if (lastMove && isFreshMove && lastMove.to === sq && !reduceMotion) {
         const fromPos = squareToWorld(lastMove.from)
         group.position.set(fromPos.x, 0, fromPos.z)
         handles.tweens.push({
@@ -1746,7 +1791,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       handles.pieceMap.set(sq, group)
       handles.piecesGroup.add(group)
     }
-  }, [fen, resolvedWhiteSkin, resolvedBlackSkin, lastMove, chess])
+  }, [fen, resolvedWhiteSkin, resolvedBlackSkin, lastMove?.from, lastMove?.to, chess])
 
   // Spawn lock-in burst VFX when new squares match & rebuild square overlays
   useEffect(() => {
@@ -2020,8 +2065,10 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     vfxId,
     selectedSquare,
     legalTargets,
-    hintSquares,
-    lastMove,
+    hintSquares?.from,
+    hintSquares?.to,
+    lastMove?.from,
+    lastMove?.to,
     inCheck,
     turn,
     showGhostOverlay,
@@ -2068,6 +2115,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
   }
 
   const handlePadPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (padDragRef.current) return
     e.preventDefault()
     introUntilMsRef.current = 0
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -2174,6 +2222,8 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
               data-testid="camera-orbit-pad"
               role="slider"
               aria-label="Drag here to rotate 3D board camera"
+              aria-valuemin={-180}
+              aria-valuemax={180}
               aria-valuenow={Math.round((orbitUi.yawOffset * 180) / Math.PI)}
               tabIndex={0}
               style={{ touchAction: 'none' }}
@@ -2181,6 +2231,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
               onPointerMove={handlePadPointerMove}
               onPointerUp={handlePadPointerUp}
               onPointerCancel={handlePadPointerUp}
+              onLostPointerCapture={handlePadPointerUp}
               onKeyDown={(e) => {
                 if (e.key === 'ArrowLeft') {
                   e.preventDefault()

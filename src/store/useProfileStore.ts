@@ -118,6 +118,21 @@ export function resolveDailyStreakUpdate(
     }
   }
 
+  // Westward timezone travel / local clock behind last recorded date: preserve existing streak
+  if (
+    lastDailyDate &&
+    /^\d{4}-\d{2}-\d{2}$/.test(lastDailyDate) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(dateStr) &&
+    dateStr < lastDailyDate
+  ) {
+    return {
+      nextStreak: safePrev,
+      nextFreezes: safeFreezes,
+      shieldUsed: false,
+      earnedShield: false,
+    }
+  }
+
   const yesterdayStr = getOffsetDateStr(dateStr, -1)
   if (yesterdayStr && lastDailyDate === yesterdayStr) {
     const nextStreak = safePrev + 1
@@ -169,6 +184,7 @@ export function isBetterPersonalBest(
 ): boolean {
   if (!Number.isFinite(moves) || moves <= 0) return false
   const cleanMoves = Math.round(moves)
+  if (cleanMoves <= 0) return false
   const cleanMs = Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0
   if (!existing) return true
   if (cleanMoves < existing.bestMoves) return true
@@ -185,19 +201,53 @@ function resolveValidAmbientMood(mood: unknown): AmbientMoodId {
   return 'off'
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val)
+}
+
+function sanitizeStringArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((item): item is string => typeof item === 'string' && item.length > 0)
+}
+
+function sanitizeStoryStars(raw: unknown): Record<string, number> {
+  if (!isPlainObject(raw)) return {}
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      out[k] = Math.min(3, Math.floor(v))
+    }
+  }
+  return out
+}
+
+function sanitizeCustomBlueprints(raw: unknown): CustomBlueprintItem[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter(
+    (item): item is CustomBlueprintItem =>
+      isPlainObject(item) &&
+      typeof item.id === 'string' &&
+      typeof item.title === 'string' &&
+      Array.isArray(item.movesSan)
+  )
+}
+
 function sanitizePersonalBests(
   raw: unknown
 ): Record<string, PersonalBestRecord> {
-  if (!raw || typeof raw !== 'object') return {}
+  if (!isPlainObject(raw)) return {}
   const out: Record<string, PersonalBestRecord> = {}
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!v || typeof v !== 'object') continue
+  for (const [k, v] of Object.entries(raw)) {
+    if (!isPlainObject(v)) continue
     const rec = v as Partial<PersonalBestRecord>
-    if (typeof rec.bestMoves === 'number' && Number.isFinite(rec.bestMoves) && rec.bestMoves > 0) {
-      out[k] = {
-        bestMoves: Math.round(rec.bestMoves),
-        bestMs: clampNonNegativeInt(rec.bestMs, 0),
-        achievedAt: typeof rec.achievedAt === 'string' ? rec.achievedAt : new Date().toISOString(),
+    if (typeof rec.bestMoves === 'number' && Number.isFinite(rec.bestMoves)) {
+      const cleanMoves = Math.round(rec.bestMoves)
+      if (cleanMoves > 0) {
+        out[k] = {
+          bestMoves: cleanMoves,
+          bestMs: clampNonNegativeInt(rec.bestMs, 0),
+          achievedAt: typeof rec.achievedAt === 'string' ? rec.achievedAt : new Date().toISOString(),
+        }
       }
     }
   }
@@ -222,24 +272,50 @@ function withEvaluatedStamps(profile: PlayerProfile): PlayerProfile {
   }
 }
 
-function hydrateProfile(parsed: Partial<PlayerProfile>): PlayerProfile {
+function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): PlayerProfile {
   const base = createBaseGuestProfile()
+  const parsed: Partial<PlayerProfile> = isPlainObject(rawInput)
+    ? (rawInput as Partial<PlayerProfile>)
+    : {}
+
+  const validSkinIds = new Set<string>(PIECE_SKINS.map((s) => s.id))
+  const validBoardIds = new Set<string>(BOARD_THEMES.map((b) => b.id))
+  const validVfxIds = new Set<string>(VFX_EFFECTS.map((v) => v.id))
+  const validEnvIds = new Set<string>(ENVIRONMENTS.map((e) => e.id))
+
   const mergedSkins = Array.from(
-    new Set<PieceSkinId>(['staunton', ...(parsed.unlockedSkins ?? [])])
+    new Set<PieceSkinId>([
+      'staunton',
+      ...(sanitizeStringArray(parsed.unlockedSkins).filter((id) =>
+        validSkinIds.has(id)
+      ) as PieceSkinId[]),
+    ])
   )
   const mergedBoards = Array.from(
     new Set<BoardThemeId>([
       'emerald-club',
       'architect-cyan',
       'lichess-classic',
-      ...(parsed.unlockedBoards ?? []),
+      ...(sanitizeStringArray(parsed.unlockedBoards).filter((id) =>
+        validBoardIds.has(id)
+      ) as BoardThemeId[]),
     ])
   )
   const mergedVfx = Array.from(
-    new Set<VfxId>(['emerald-snap', ...(parsed.unlockedVfx ?? [])])
+    new Set<VfxId>([
+      'emerald-snap',
+      ...(sanitizeStringArray(parsed.unlockedVfx).filter((id) =>
+        validVfxIds.has(id)
+      ) as VfxId[]),
+    ])
   )
   const mergedEnvs = Array.from(
-    new Set<EnvironmentId>(['studio', ...(parsed.unlockedEnvironments ?? [])])
+    new Set<EnvironmentId>([
+      'studio',
+      ...(sanitizeStringArray(parsed.unlockedEnvironments).filter((id) =>
+        validEnvIds.has(id)
+      ) as EnvironmentId[]),
+    ])
   )
 
   const validSkin = PIECE_SKINS.some((s) => s.id === parsed.equippedSkin)
@@ -258,9 +334,28 @@ function hydrateProfile(parsed: Partial<PlayerProfile>): PlayerProfile {
     ? (parsed.uiTheme as UiThemeId)
     : 'classic-club'
 
+  const validEloSource: EloSource =
+    parsed.eloSource === 'placement-test' ||
+    parsed.eloSource === 'chess.com' ||
+    parsed.eloSource === 'lichess' ||
+    parsed.eloSource === 'uncalibrated'
+      ? parsed.eloSource
+      : 'uncalibrated'
+
+  const validAuthProvider: PlayerProfile['authProvider'] =
+    parsed.authProvider === 'email' ||
+    parsed.authProvider === 'google' ||
+    parsed.authProvider === 'guest'
+      ? parsed.authProvider
+      : 'guest'
+
+  const parsedLinked = isPlainObject(parsed.linkedChessAccount)
+    ? (parsed.linkedChessAccount as unknown as LinkedChessAccount)
+    : undefined
+
   const hasLegacyUnverifiedLink =
-    (parsed.eloSource === 'chess.com' || parsed.eloSource === 'lichess') &&
-    !parsed.linkedChessAccount?.verified
+    (validEloSource === 'chess.com' || validEloSource === 'lichess') &&
+    !parsedLinked?.verified
 
   const safeDailyStreak = clampNonNegativeInt(parsed.dailyStreak, 0)
   const safeBestDailyStreak = Math.max(
@@ -268,21 +363,34 @@ function hydrateProfile(parsed: Partial<PlayerProfile>): PlayerProfile {
     clampNonNegativeInt(parsed.bestDailyStreak, safeDailyStreak)
   )
 
+  const rawQuest = parsed.dailyQuestState
+  const sanitizedDailyQuestState =
+    isPlainObject(rawQuest) &&
+    typeof rawQuest.dateStr === 'string' &&
+    rawQuest.dateStr.trim().length > 0
+      ? normalizeDailyQuestState(
+          rawQuest as unknown as PlayerProfile['dailyQuestState'],
+          rawQuest.dateStr
+        )
+      : undefined
+
   const hydrated: PlayerProfile = {
     ...base,
     ...parsed,
-    uid: parsed.uid ?? base.uid,
-    authProvider: parsed.authProvider ?? 'guest',
+    uid: typeof parsed.uid === 'string' && parsed.uid.trim() ? parsed.uid : base.uid,
+    email: typeof parsed.email === 'string' && parsed.email.trim() ? parsed.email : undefined,
+    displayName:
+      typeof parsed.displayName === 'string' && parsed.displayName.trim()
+        ? parsed.displayName.trim()
+        : base.displayName,
+    authProvider: validAuthProvider,
+    coins: clampNonNegativeInt(parsed.coins, base.coins),
     competitiveElo: hasLegacyUnverifiedLink
       ? 800
-      : clampElo(parsed.competitiveElo ?? 800),
-    eloSource: hasLegacyUnverifiedLink
-      ? 'uncalibrated'
-      : (parsed.eloSource ?? 'uncalibrated'),
-    linkedChessAccount: hasLegacyUnverifiedLink
-      ? undefined
-      : parsed.linkedChessAccount,
-    mentorKarma: parsed.mentorKarma ?? 50,
+      : clampElo(typeof parsed.competitiveElo === 'number' ? parsed.competitiveElo : 800),
+    eloSource: hasLegacyUnverifiedLink ? 'uncalibrated' : validEloSource,
+    linkedChessAccount: hasLegacyUnverifiedLink ? undefined : parsedLinked,
+    mentorKarma: clampNonNegativeInt(parsed.mentorKarma, 50),
     unlockedSkins: mergedSkins,
     unlockedBoards: mergedBoards,
     unlockedVfx: mergedVfx,
@@ -297,16 +405,26 @@ function hydrateProfile(parsed: Partial<PlayerProfile>): PlayerProfile {
       (parsed.boardViewMode as string) === '2.5d'
         ? '3d'
         : '2d',
+    completedDailyKeys: sanitizeStringArray(parsed.completedDailyKeys),
     dailyStreak: safeDailyStreak,
+    lastDailyDate:
+      typeof parsed.lastDailyDate === 'string' && parsed.lastDailyDate.trim()
+        ? parsed.lastDailyDate.trim()
+        : undefined,
     bestDailyStreak: safeBestDailyStreak,
     streakFreezes: clampStreakFreezes(parsed.streakFreezes),
-    storyStars: parsed.storyStars ?? {},
-    completedDetectiveIds: parsed.completedDetectiveIds ?? [],
-    customBlueprints: parsed.customBlueprints ?? [],
-    upvotedBlueprintIds: parsed.upvotedBlueprintIds ?? [],
-    coopGamesCompleted: parsed.coopGamesCompleted ?? 0,
-    tournamentsWon: parsed.tournamentsWon ?? 0,
+    completedAcademyIds: sanitizeStringArray(parsed.completedAcademyIds),
+    storyStars: sanitizeStoryStars(parsed.storyStars),
+    storyUnlockAll: Boolean(parsed.storyUnlockAll ?? false),
+    completedDetectiveIds: sanitizeStringArray(parsed.completedDetectiveIds),
+    customBlueprints: sanitizeCustomBlueprints(parsed.customBlueprints),
+    upvotedBlueprintIds: sanitizeStringArray(parsed.upvotedBlueprintIds),
+    puzzlesSolved: clampNonNegativeInt(parsed.puzzlesSolved, 0),
+    sabotageWins: clampNonNegativeInt(parsed.sabotageWins, 0),
+    coopGamesCompleted: clampNonNegativeInt(parsed.coopGamesCompleted, 0),
+    tournamentsWon: clampNonNegativeInt(parsed.tournamentsWon, 0),
     soundMuted: Boolean(parsed.soundMuted ?? false),
+    ghostOverlayDefault: parsed.ghostOverlayDefault !== false,
     ambientMood: resolveValidAmbientMood(parsed.ambientMood),
     ambientVisualsEnabled: parsed.ambientVisualsEnabled !== false,
     hapticsEnabled: parsed.hapticsEnabled !== false,
@@ -315,13 +433,9 @@ function hydrateProfile(parsed: Partial<PlayerProfile>): PlayerProfile {
     autoMatchMood: Boolean(parsed.autoMatchMood ?? false),
     hasCompletedIntroHook: Boolean(parsed.hasCompletedIntroHook ?? false),
     personalBests: sanitizePersonalBests(parsed.personalBests),
-    unlockedStamps: Array.isArray(parsed.unlockedStamps)
-      ? parsed.unlockedStamps.filter((x): x is string => typeof x === 'string')
-      : [],
+    unlockedStamps: sanitizeStringArray(parsed.unlockedStamps),
     equippedTitle: typeof parsed.equippedTitle === 'string' ? parsed.equippedTitle : undefined,
-    dailyQuestState: parsed.dailyQuestState
-      ? normalizeDailyQuestState(parsed.dailyQuestState, parsed.dailyQuestState.dateStr)
-      : undefined,
+    dailyQuestState: sanitizedDailyQuestState,
     maxFlowStreak: clampNonNegativeInt(parsed.maxFlowStreak, 0),
     solvedWithMoodCount: clampNonNegativeInt(parsed.solvedWithMoodCount, 0),
     zeroRewindThreeStarCount: clampNonNegativeInt(parsed.zeroRewindThreeStarCount, 0),
@@ -334,8 +448,9 @@ export function loadProfile(): PlayerProfile {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return createBaseGuestProfile()
-    const parsed = JSON.parse(raw) as Partial<PlayerProfile>
-    return hydrateProfile(parsed)
+    const parsed = JSON.parse(raw) as unknown
+    if (!isPlainObject(parsed)) return createBaseGuestProfile()
+    return hydrateProfile(parsed as Partial<PlayerProfile>)
   } catch {
     return createBaseGuestProfile()
   }
@@ -424,32 +539,40 @@ export function useProfileStore() {
   )
 
   const unlinkChessAccount = useCallback(() => {
-    setProfile((prev) => ({
-      ...prev,
-      linkedChessAccount: undefined,
-      eloSource: 'uncalibrated',
-      competitiveElo: 800,
-    }))
+    setProfile((prev) => {
+      const wasLinkedElo = prev.eloSource === 'chess.com' || prev.eloSource === 'lichess'
+      return {
+        ...prev,
+        linkedChessAccount: undefined,
+        eloSource: wasLinkedElo ? 'uncalibrated' : prev.eloSource,
+        competitiveElo: wasLinkedElo ? 800 : prev.competitiveElo,
+      }
+    })
   }, [])
 
   const awardMentorKarma = useCallback((amount: number) => {
+    if (!Number.isFinite(amount)) return
+    const delta = Math.round(amount)
     setProfile((prev) =>
       withEvaluatedStamps({
         ...prev,
-        mentorKarma: Math.max(0, prev.mentorKarma + amount),
+        mentorKarma: Math.max(0, prev.mentorKarma + delta),
       })
     )
   }, [])
 
   const awardCoins = useCallback((amount: number) => {
+    if (!Number.isFinite(amount)) return
+    const delta = Math.round(amount)
     setProfile((prev) => ({
       ...prev,
-      coins: Math.max(0, prev.coins + amount),
+      coins: Math.max(0, prev.coins + delta),
     }))
   }, [])
 
   const recordPuzzleSolved = useCallback(
     (coinReward: number, meta?: SolveRecordMeta) => {
+      const safeCoins = clampNonNegativeInt(coinReward, 0)
       const todayKey = getLocalDateKey()
       setProfile((prev) => {
         const events: DailyQuestEventType[] = ['any_solve']
@@ -464,7 +587,7 @@ export function useProfileStore() {
 
         return withEvaluatedStamps({
           ...prev,
-          coins: prev.coins + coinReward,
+          coins: prev.coins + safeCoins,
           puzzlesSolved: prev.puzzlesSolved + 1,
           solvedWithMoodCount,
           zeroRewindThreeStarCount,
@@ -477,6 +600,7 @@ export function useProfileStore() {
 
   const recordDailySolved = useCallback(
     (dailyKey: string, dateStr: string, coinReward: number, meta?: SolveRecordMeta) => {
+      const safeCoins = clampNonNegativeInt(coinReward, 0)
       const snap = profileRef.current
       if (!snap.completedDailyKeys.includes(dailyKey)) {
         const previewRes = resolveDailyStreakUpdate(
@@ -489,7 +613,29 @@ export function useProfileStore() {
       }
 
       setProfile((prev) => {
-        if (prev.completedDailyKeys.includes(dailyKey)) return prev
+        const alreadyCompleted = prev.completedDailyKeys.includes(dailyKey)
+        const earnedZeroRewindThreeStar =
+          (meta?.stars ?? 0) >= 3 && meta?.rewinds === 0 ? 1 : 0
+
+        if (alreadyCompleted) {
+          const replayEvents: DailyQuestEventType[] = []
+          if ((meta?.stars ?? 0) >= 3) replayEvents.push('three_star_or_flow')
+          const moodInc = isAmbientActiveForProfile(prev) ? 1 : 0
+          if (earnedZeroRewindThreeStar === 0 && replayEvents.length === 0 && moodInc === 0) {
+            return prev
+          }
+          return withEvaluatedStamps({
+            ...prev,
+            solvedWithMoodCount: (prev.solvedWithMoodCount ?? 0) + moodInc,
+            zeroRewindThreeStarCount:
+              (prev.zeroRewindThreeStarCount ?? 0) + earnedZeroRewindThreeStar,
+            dailyQuestState:
+              replayEvents.length > 0
+                ? applyDailyQuestEvents(prev.dailyQuestState, dateStr, replayEvents)
+                : prev.dailyQuestState,
+          })
+        }
+
         const streakRes = resolveDailyStreakUpdate(
           prev.dailyStreak,
           prev.lastDailyDate,
@@ -502,17 +648,25 @@ export function useProfileStore() {
         const solvedWithMoodCount =
           (prev.solvedWithMoodCount ?? 0) + (isAmbientActiveForProfile(prev) ? 1 : 0)
         const zeroRewindThreeStarCount =
-          (prev.zeroRewindThreeStarCount ?? 0) +
-          ((meta?.stars ?? 0) >= 3 && meta?.rewinds === 0 ? 1 : 0)
+          (prev.zeroRewindThreeStarCount ?? 0) + earnedZeroRewindThreeStar
+
+        // Never regress lastDailyDate backwards on westward timezone travel
+        const nextLastDailyDate =
+          prev.lastDailyDate &&
+          /^\d{4}-\d{2}-\d{2}$/.test(prev.lastDailyDate) &&
+          /^\d{4}-\d{2}-\d{2}$/.test(dateStr) &&
+          dateStr < prev.lastDailyDate
+            ? prev.lastDailyDate
+            : dateStr
 
         return withEvaluatedStamps({
           ...prev,
-          coins: prev.coins + coinReward,
+          coins: prev.coins + safeCoins,
           completedDailyKeys: [...prev.completedDailyKeys, dailyKey],
           dailyStreak: streakRes.nextStreak,
           bestDailyStreak: Math.max(prev.bestDailyStreak ?? 0, streakRes.nextStreak),
           streakFreezes: streakRes.nextFreezes,
-          lastDailyDate: dateStr,
+          lastDailyDate: nextLastDailyDate,
           puzzlesSolved: prev.puzzlesSolved + 1,
           solvedWithMoodCount,
           zeroRewindThreeStarCount,
@@ -527,33 +681,44 @@ export function useProfileStore() {
     setLastStreakShieldSaved(false)
   }, [])
 
-  const recordAcademySolved = useCallback((lessonId: string, coinReward: number) => {
-    const todayKey = getLocalDateKey()
-    setProfile((prev) => {
-      const alreadyDone = prev.completedAcademyIds.includes(lessonId)
-      const solvedWithMoodCount =
-        (prev.solvedWithMoodCount ?? 0) +
-        (!alreadyDone && isAmbientActiveForProfile(prev) ? 1 : 0)
-      return withEvaluatedStamps({
-        ...prev,
-        coins: alreadyDone ? prev.coins : prev.coins + coinReward,
-        mentorKarma: alreadyDone ? prev.mentorKarma : prev.mentorKarma + 15,
-        completedAcademyIds: alreadyDone
-          ? prev.completedAcademyIds
-          : [...prev.completedAcademyIds, lessonId],
-        puzzlesSolved: alreadyDone ? prev.puzzlesSolved : prev.puzzlesSolved + 1,
-        solvedWithMoodCount,
-        dailyQuestState: applyDailyQuestEvents(prev.dailyQuestState, todayKey, ['any_solve']),
+  const recordAcademySolved = useCallback(
+    (lessonId: string, coinReward: number, meta?: SolveRecordMeta) => {
+      const safeCoins = clampNonNegativeInt(coinReward, 0)
+      const todayKey = getLocalDateKey()
+      setProfile((prev) => {
+        const alreadyDone = prev.completedAcademyIds.includes(lessonId)
+        const events: DailyQuestEventType[] = ['any_solve']
+        if ((meta?.stars ?? 0) >= 3) events.push('three_star_or_flow')
+        const solvedWithMoodCount =
+          (prev.solvedWithMoodCount ?? 0) + (isAmbientActiveForProfile(prev) ? 1 : 0)
+        const zeroRewindThreeStarCount =
+          (prev.zeroRewindThreeStarCount ?? 0) +
+          ((meta?.stars ?? 0) >= 3 && meta?.rewinds === 0 ? 1 : 0)
+        return withEvaluatedStamps({
+          ...prev,
+          coins: alreadyDone ? prev.coins : prev.coins + safeCoins,
+          mentorKarma: alreadyDone ? prev.mentorKarma : prev.mentorKarma + 15,
+          completedAcademyIds: alreadyDone
+            ? prev.completedAcademyIds
+            : [...prev.completedAcademyIds, lessonId],
+          puzzlesSolved: alreadyDone ? prev.puzzlesSolved : prev.puzzlesSolved + 1,
+          solvedWithMoodCount,
+          zeroRewindThreeStarCount,
+          dailyQuestState: applyDailyQuestEvents(prev.dailyQuestState, todayKey, events),
+        })
       })
-    })
-  }, [])
+    },
+    []
+  )
 
   const recordStoryStageSolved = useCallback(
     (stageKey: string, stars: number, coinReward: number, meta?: SolveRecordMeta) => {
+      const safeCoins = clampNonNegativeInt(coinReward, 0)
+      const safeStars = clampNonNegativeInt(stars, 0)
       const todayKey = getLocalDateKey()
       setProfile((prev) => {
         const prevStars = prev.storyStars[stageKey] ?? 0
-        const resolvedStars = Math.max(stars, meta?.stars ?? 0)
+        const resolvedStars = Math.min(3, Math.max(safeStars, clampNonNegativeInt(meta?.stars, 0)))
         const nextStars = Math.max(prevStars, resolvedStars)
         const isFirstCompletion = prevStars === 0
         const events: DailyQuestEventType[] = ['story_solve']
@@ -563,13 +728,13 @@ export function useProfileStore() {
           (prev.solvedWithMoodCount ?? 0) + (isAmbientActiveForProfile(prev) ? 1 : 0)
         const zeroRewindThreeStarCount =
           (prev.zeroRewindThreeStarCount ?? 0) +
-          (resolvedStars >= 3 && meta !== undefined && (meta.rewinds ?? 0) === 0 ? 1 : 0)
+          (resolvedStars >= 3 && meta?.rewinds === 0 ? 1 : 0)
 
         return withEvaluatedStamps({
           ...prev,
           coins: isFirstCompletion
-            ? prev.coins + coinReward
-            : prev.coins + Math.round(coinReward * 0.2),
+            ? prev.coins + safeCoins
+            : prev.coins + Math.round(safeCoins * 0.2),
           storyStars: { ...prev.storyStars, [stageKey]: nextStars },
           puzzlesSolved: isFirstCompletion ? prev.puzzlesSolved + 1 : prev.puzzlesSolved,
           solvedWithMoodCount,
@@ -587,6 +752,7 @@ export function useProfileStore() {
 
   const recordDetectiveSolved = useCallback(
     (caseId: string, coinReward: number, meta?: SolveRecordMeta) => {
+      const safeCoins = clampNonNegativeInt(coinReward, 0)
       const todayKey = getLocalDateKey()
       setProfile((prev) => {
         const done = prev.completedDetectiveIds.includes(caseId)
@@ -596,11 +762,11 @@ export function useProfileStore() {
           (prev.solvedWithMoodCount ?? 0) + (isAmbientActiveForProfile(prev) ? 1 : 0)
         const zeroRewindThreeStarCount =
           (prev.zeroRewindThreeStarCount ?? 0) +
-          ((meta?.stars ?? 0) >= 3 && (meta?.rewinds ?? 0) === 0 ? 1 : 0)
+          ((meta?.stars ?? 0) >= 3 && meta?.rewinds === 0 ? 1 : 0)
 
         return withEvaluatedStamps({
           ...prev,
-          coins: done ? prev.coins : prev.coins + coinReward,
+          coins: done ? prev.coins : prev.coins + safeCoins,
           completedDetectiveIds: done
             ? prev.completedDetectiveIds
             : [...prev.completedDetectiveIds, caseId],
@@ -645,11 +811,12 @@ export function useProfileStore() {
   }, [])
 
   const recordSabotageWin = useCallback((coinReward: number, ranked = true) => {
+    const safeCoins = clampNonNegativeInt(coinReward, 0)
     const todayKey = getLocalDateKey()
     setProfile((prev) =>
       withEvaluatedStamps({
         ...prev,
-        coins: prev.coins + coinReward,
+        coins: prev.coins + safeCoins,
         sabotageWins: prev.sabotageWins + 1,
         competitiveElo: ranked
           ? clampElo(prev.competitiveElo + 12)
@@ -665,14 +832,16 @@ export function useProfileStore() {
 
   const recordRaceWin = useCallback(
     (coinReward: number, eloGainOrRanked: number | boolean = 10, ranked = true) => {
+      const safeCoins = clampNonNegativeInt(coinReward, 0)
       const isRanked =
         typeof eloGainOrRanked === 'boolean' ? eloGainOrRanked : ranked
-      const delta = typeof eloGainOrRanked === 'number' ? eloGainOrRanked : 10
+      const rawDelta = typeof eloGainOrRanked === 'number' ? eloGainOrRanked : 10
+      const delta = Number.isFinite(rawDelta) ? Math.round(rawDelta) : 10
       const todayKey = getLocalDateKey()
       setProfile((prev) =>
         withEvaluatedStamps({
           ...prev,
-          coins: prev.coins + coinReward,
+          coins: prev.coins + safeCoins,
           competitiveElo: isRanked
             ? clampElo(prev.competitiveElo + delta)
             : clampElo(prev.competitiveElo),
@@ -691,12 +860,14 @@ export function useProfileStore() {
   )
 
   const recordCoopCompleted = useCallback((coinReward: number, karmaReward: number) => {
+    const safeCoins = clampNonNegativeInt(coinReward, 0)
+    const safeKarma = clampNonNegativeInt(karmaReward, 0)
     const todayKey = getLocalDateKey()
     setProfile((prev) =>
       withEvaluatedStamps({
         ...prev,
-        coins: prev.coins + coinReward,
-        mentorKarma: prev.mentorKarma + karmaReward,
+        coins: prev.coins + safeCoins,
+        mentorKarma: prev.mentorKarma + safeKarma,
         coopGamesCompleted: prev.coopGamesCompleted + 1,
         puzzlesSolved: prev.puzzlesSolved + 1,
         solvedWithMoodCount:
@@ -708,14 +879,17 @@ export function useProfileStore() {
 
   const recordTournamentWin = useCallback(
     (coinReward: number, karmaReward: number, eloGain: number, ranked = true) => {
+      const safeCoins = clampNonNegativeInt(coinReward, 0)
+      const safeKarma = clampNonNegativeInt(karmaReward, 0)
+      const safeEloGain = Number.isFinite(eloGain) ? Math.round(eloGain) : 0
       const todayKey = getLocalDateKey()
       setProfile((prev) =>
         withEvaluatedStamps({
           ...prev,
-          coins: prev.coins + coinReward,
-          mentorKarma: prev.mentorKarma + karmaReward,
+          coins: prev.coins + safeCoins,
+          mentorKarma: prev.mentorKarma + safeKarma,
           competitiveElo: ranked
-            ? clampElo(prev.competitiveElo + eloGain)
+            ? clampElo(prev.competitiveElo + safeEloGain)
             : clampElo(prev.competitiveElo),
           eloSource:
             ranked && prev.eloSource === 'uncalibrated'
@@ -736,6 +910,7 @@ export function useProfileStore() {
     const cleanKey = key.trim()
     if (!cleanKey || !Number.isFinite(moves) || moves <= 0) return false
     const cleanMoves = Math.round(moves)
+    if (cleanMoves <= 0) return false
     const cleanMs = Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0
     const isNew = isBetterPersonalBest(personalBestsRef.current[cleanKey], cleanMoves, cleanMs)
     if (!isNew) return false
@@ -818,17 +993,19 @@ export function useProfileStore() {
 
   const unlockAndEquipSkin = useCallback((skinId: PieceSkinId, price: number) => {
     const cfg = PIECE_SKINS.find((s) => s.id === skinId)
+    if (!cfg || !Number.isFinite(price) || price < 0) return
+    const safePrice = Math.round(price)
     setProfile((prev) => {
       if (prev.unlockedSkins.includes(skinId)) {
         return { ...prev, equippedSkin: skinId }
       }
-      if (cfg?.karmaRequired && prev.mentorKarma < cfg.karmaRequired) {
+      if (cfg.karmaRequired && prev.mentorKarma < cfg.karmaRequired) {
         return prev
       }
-      if (prev.coins < price) return prev
+      if (prev.coins < safePrice) return prev
       return {
         ...prev,
-        coins: prev.coins - price,
+        coins: prev.coins - safePrice,
         unlockedSkins: [...prev.unlockedSkins, skinId],
         equippedSkin: skinId,
       }
@@ -837,17 +1014,19 @@ export function useProfileStore() {
 
   const unlockAndEquipBoard = useCallback((boardId: BoardThemeId, price: number) => {
     const cfg = BOARD_THEMES.find((b) => b.id === boardId)
+    if (!cfg || !Number.isFinite(price) || price < 0) return
+    const safePrice = Math.round(price)
     setProfile((prev) => {
       if (prev.unlockedBoards.includes(boardId)) {
         return { ...prev, equippedBoard: boardId }
       }
-      if (cfg?.karmaRequired && prev.mentorKarma < cfg.karmaRequired) {
+      if (cfg.karmaRequired && prev.mentorKarma < cfg.karmaRequired) {
         return prev
       }
-      if (prev.coins < price) return prev
+      if (prev.coins < safePrice) return prev
       return {
         ...prev,
-        coins: prev.coins - price,
+        coins: prev.coins - safePrice,
         unlockedBoards: [...prev.unlockedBoards, boardId],
         equippedBoard: boardId,
       }
@@ -855,14 +1034,17 @@ export function useProfileStore() {
   }, [])
 
   const unlockAndEquipVfx = useCallback((vfxId: VfxId, price: number) => {
+    const cfg = VFX_EFFECTS.find((v) => v.id === vfxId)
+    if (!cfg || !Number.isFinite(price) || price < 0) return
+    const safePrice = Math.round(price)
     setProfile((prev) => {
       if (prev.unlockedVfx.includes(vfxId)) {
         return { ...prev, equippedVfx: vfxId }
       }
-      if (prev.coins < price) return prev
+      if (prev.coins < safePrice) return prev
       return {
         ...prev,
-        coins: prev.coins - price,
+        coins: prev.coins - safePrice,
         unlockedVfx: [...prev.unlockedVfx, vfxId],
         equippedVfx: vfxId,
       }
@@ -871,10 +1053,13 @@ export function useProfileStore() {
 
   const unlockAndEquipEnvironment = useCallback(
     (envId: EnvironmentId, price: number) => {
+      const cfg = ENVIRONMENTS.find((e) => e.id === envId)
+      if (!cfg || !Number.isFinite(price) || price < 0) return
+      const safePrice = Math.round(price)
       setProfile((prev) => {
         const unlocked = prev.unlockedEnvironments ?? ['studio']
         const alreadyUnlocked = unlocked.includes(envId)
-        if (!alreadyUnlocked && prev.coins < price) return prev
+        if (!alreadyUnlocked && prev.coins < safePrice) return prev
 
         const shouldAutoMatch =
           Boolean(prev.autoMatchMood) && (prev.ambientMood ?? 'off') !== 'off'
@@ -884,7 +1069,7 @@ export function useProfileStore() {
 
         return {
           ...prev,
-          coins: alreadyUnlocked ? prev.coins : prev.coins - price,
+          coins: alreadyUnlocked ? prev.coins : prev.coins - safePrice,
           unlockedEnvironments: alreadyUnlocked ? unlocked : [...unlocked, envId],
           equippedEnvironment: envId,
           ambientMood: nextMood,
@@ -898,6 +1083,7 @@ export function useProfileStore() {
     const willUnmute = soundMutedRef.current
     if (willUnmute) {
       soundEffects.setMuted(false)
+      ambientSoundscapes.setMuted(false)
       soundEffects.unlockAudio()
       ambientSoundscapes.unlockAudio()
       soundEffects.playUiClick()

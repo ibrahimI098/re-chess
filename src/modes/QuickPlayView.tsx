@@ -13,7 +13,10 @@ import {
   Zap,
 } from 'lucide-react'
 import { DualBoardArena } from '../components/DualBoardArena'
-import { generateBlueprint } from '../engine/blueprintGenerator'
+import {
+  buildBlueprintFromMoves,
+  generateBlueprint,
+} from '../engine/blueprintGenerator'
 import type {
   BoardThemeId,
   BoardViewMode,
@@ -225,13 +228,14 @@ export function QuickPlayView({
   const [seedIndex, setSeedIndex] = useState(1)
   const [sessionStreak, setSessionStreak] = useState(0)
   const [newPbPuzzleId, setNewPbPuzzleId] = useState<string | null>(null)
-  const lastSolvedIdRef = useRef<string | null>(null)
+  const solvedBoardIdsRef = useRef<Set<string>>(new Set())
   const [lastSolveReward, setLastSolveReward] = useState<{
     puzzleId: string
     totalCoins: number
     bonusCoins: number
     streakBonusCoins: number
     streakCount: number
+    isReplay: boolean
   } | null>(null)
 
   const tier = useMemo(
@@ -266,10 +270,23 @@ export function QuickPlayView({
 
   const puzzle = useMemo(() => {
     if (incomingGhost) {
+      if (incomingGhost.solutionSan && incomingGhost.solutionSan.length > 0) {
+        return buildBlueprintFromMoves({
+          id: `ghost-${incomingGhost.seed}-${incomingGhost.targetMode}-${incomingGhost.solutionSan.length}`,
+          seed: incomingGhost.seed,
+          movesSan: incomingGhost.solutionSan,
+          targetMode: incomingGhost.targetMode,
+          title: incomingGhost.title ?? 'Ghost Race Blueprint',
+          difficulty: incomingGhost.difficulty,
+          forgiving: incomingGhost.forgiving ?? true,
+        })
+      }
       return generateBlueprint({
         seed: incomingGhost.seed,
         plyCount: incomingGhost.plyCount,
         targetMode: incomingGhost.targetMode,
+        difficulty: incomingGhost.difficulty,
+        forgiving: incomingGhost.forgiving,
         title: incomingGhost.title,
       })
     }
@@ -350,6 +367,7 @@ export function QuickPlayView({
   const baseReward = incomingGhost ? 40 : tier.coinReward
   const activeSolveReward =
     lastSolveReward && lastSolveReward.puzzleId === puzzle.id ? lastSolveReward : null
+  const alreadySolvedThisSession = solvedBoardIdsRef.current.has(puzzle.id)
   const activeMoveCountLabel = singleSideColor
     ? `${Math.ceil(activePlyCount / 2)} moves`
     : `${activePlyCount} moves`
@@ -591,21 +609,29 @@ export function QuickPlayView({
         ghostOverlayDefault={ghostOverlayDefault}
         initialGhostOverlay={incomingGhost ? undefined : tier.ghostDefault}
         onToggleGhostDefault={onToggleGhostDefault}
-        coinReward={activeSolveReward ? activeSolveReward.totalCoins : baseReward}
+        coinReward={
+          activeSolveReward
+            ? activeSolveReward.totalCoins
+            : alreadySolvedThisSession
+              ? 0
+              : baseReward
+        }
         extraSolveBadge={
-          activeSolveReward &&
-          (activeSolveReward.bonusCoins > 0 || activeSolveReward.streakBonusCoins > 0)
-            ? [
-                activeSolveReward.bonusCoins > 0
-                  ? `+${activeSolveReward.bonusCoins}c Par/3★`
-                  : null,
-                activeSolveReward.streakBonusCoins > 0
-                  ? `+${activeSolveReward.streakBonusCoins}c (${activeSolveReward.streakCount}× Streak!)`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')
-            : undefined
+          activeSolveReward?.isReplay
+            ? 'Practice Re-solve (Board Already Claimed)'
+            : activeSolveReward &&
+                (activeSolveReward.bonusCoins > 0 || activeSolveReward.streakBonusCoins > 0)
+              ? [
+                  activeSolveReward.bonusCoins > 0
+                    ? `+${activeSolveReward.bonusCoins}c Par/3★`
+                    : null,
+                  activeSolveReward.streakBonusCoins > 0
+                    ? `+${activeSolveReward.streakBonusCoins}c (${activeSolveReward.streakCount}× Streak!)`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : undefined
         }
         modeLabel="Quick Play"
         playerDisplayName={playerDisplayName}
@@ -624,30 +650,47 @@ export function QuickPlayView({
         showPlayNextButton
         onPlayNext={handleNextSeed}
         playNextLabel="Next Quick Play Board"
-        onSolved={({ moves, parMoves, stars, elapsedMs, rewinds }) => {
-          const isFreshBoard = lastSolvedIdRef.current !== puzzle.id
-          const nextStreak = isFreshBoard ? sessionStreak + 1 : Math.max(1, sessionStreak)
-          if (isFreshBoard) {
-            lastSolvedIdRef.current = puzzle.id
-            setSessionStreak(nextStreak)
+        onStateChange={(_, san) => {
+          if (san.length === 0) {
+            setLastSolveReward((prev) => (prev?.puzzleId === puzzle.id ? null : prev))
           }
+        }}
+        onSolved={({ moves, parMoves, stars, elapsedMs, rewinds }) => {
+          const isFreshBoard = !solvedBoardIdsRef.current.has(puzzle.id)
+          const pbKey = incomingGhost
+            ? `ghost-${incomingGhost.seed}`
+            : `qp-${difficulty}-${effectiveSideMode}-${targetMode}`
+          const isPb = onRecordPersonalBest?.(pbKey, moves, elapsedMs) ?? false
+          setNewPbPuzzleId(isPb ? puzzle.id : null)
+
+          if (!isFreshBoard) {
+            setLastSolveReward({
+              puzzleId: puzzle.id,
+              totalCoins: 0,
+              bonusCoins: 0,
+              streakBonusCoins: 0,
+              streakCount: sessionStreak,
+              isReplay: true,
+            })
+            return
+          }
+
+          solvedBoardIdsRef.current.add(puzzle.id)
+          const nextStreak = sessionStreak + 1
+          setSessionStreak(nextStreak)
           const speedBonus = moves <= parMoves ? 5 : 0
           const starBonus = stars === 3 ? 10 : 0
           const bonusCoins = speedBonus + starBonus
           const streakPct = nextStreak >= 3 ? 0.25 : nextStreak === 2 ? 0.15 : 0
           const streakBonusCoins = Math.round(baseReward * streakPct)
           const totalCoins = baseReward + bonusCoins + streakBonusCoins
-          const pbKey = incomingGhost
-            ? `ghost-${incomingGhost.seed}`
-            : `qp-${difficulty}-${effectiveSideMode}-${targetMode}`
-          const isPb = onRecordPersonalBest?.(pbKey, moves, elapsedMs) ?? false
-          setNewPbPuzzleId(isPb ? puzzle.id : null)
           setLastSolveReward({
             puzzleId: puzzle.id,
             totalCoins,
             bonusCoins,
             streakBonusCoins,
             streakCount: nextStreak,
+            isReplay: false,
           })
           onPuzzleSolved(totalCoins, { stars, rewinds })
         }}

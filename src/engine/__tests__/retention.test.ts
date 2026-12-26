@@ -134,6 +134,44 @@ describe('Streak Shield Grace Valve & Daily Streaks', () => {
     expect(missedTwo.nextStreak).toBe(1)
     expect(missedTwo.shieldUsed).toBe(false)
     expect(missedTwo.nextFreezes).toBe(2)
+
+    // Westward timezone travel (dateStr < lastDailyDate) preserves existing streak without consuming shields
+    const westward = resolveDailyStreakUpdate(9, '2026-05-09', '2026-05-08', 2)
+    expect(westward.nextStreak).toBe(9)
+    expect(westward.nextFreezes).toBe(2)
+    expect(westward.shieldUsed).toBe(false)
+  })
+
+  it('hydrates corrupt localStorage payloads safely without crashing or poisoning numeric fields', () => {
+    localStorage.setItem('rechess_profile_v1', 'null')
+    const fromNull = loadProfile()
+    expect(fromNull.coins).toBeGreaterThanOrEqual(0)
+    expect(Array.isArray(fromNull.completedDailyKeys)).toBe(true)
+
+    localStorage.setItem(
+      'rechess_profile_v1',
+      JSON.stringify({
+        uid: '',
+        displayName: null,
+        coins: Number.NaN, // serialized as null
+        puzzlesSolved: 'bad',
+        mentorKarma: -99,
+        completedDailyKeys: null,
+        unlockedSkins: { corrupt: true },
+        storyStars: { 'w1-s1': 'bad', 'w1-s2': 3 },
+        dailyQuestState: {},
+      })
+    )
+    const recovered = loadProfile()
+    expect(Number.isFinite(recovered.coins)).toBe(true)
+    expect(recovered.coins).toBeGreaterThanOrEqual(0)
+    expect(recovered.puzzlesSolved).toBe(0)
+    expect(recovered.mentorKarma).toBe(0)
+    expect(recovered.completedDailyKeys).toEqual([])
+    expect(recovered.unlockedSkins).toContain('staunton')
+    expect(recovered.storyStars).toEqual({ 'w1-s2': 3 })
+    expect(recovered.dailyQuestState).toBeUndefined()
+    localStorage.clear()
   })
 })
 

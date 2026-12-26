@@ -145,6 +145,8 @@ export function AudioMoodDrawer({
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
         setOpen(false)
       }
     }
@@ -156,7 +158,16 @@ export function AudioMoodDrawer({
     }
   }, [open])
 
+  const clearPreviewTimers = () => {
+    for (const t of previewTimersRef.current) {
+      clearTimeout(t)
+    }
+    previewTimersRef.current = []
+  }
+
   const handleTestSfx = () => {
+    if (muted || safeSfxPct === 0) return
+    clearPreviewTimers()
     soundEffects.unlockAudio()
     soundEffects.playMove(undefined, 'n')
     setPreviewPulse(true)
@@ -172,6 +183,12 @@ export function AudioMoodDrawer({
   const handlePickMood = (nextMood: AmbientMoodId) => {
     soundEffects.unlockAudio()
     ambientSoundscapes.unlockAudio()
+    if (muted && nextMood !== 'off') {
+      onToggleMute()
+    }
+    if (nextMood !== 'off' && safeAmbientPct === 0) {
+      onChangeAmbientVolume(0.45)
+    }
     soundEffects.playUiClick()
     onSelectMood(nextMood)
   }
@@ -179,6 +196,12 @@ export function AudioMoodDrawer({
   const handlePickCozyPreset = (preset: CozyPreset) => {
     soundEffects.unlockAudio()
     ambientSoundscapes.unlockAudio()
+    if (muted) {
+      onToggleMute()
+    }
+    if (safeAmbientPct === 0) {
+      onChangeAmbientVolume(0.45)
+    }
     soundEffects.playUiClick()
     if (onApplyCozyPreset) {
       onApplyCozyPreset(preset)
@@ -202,8 +225,14 @@ export function AudioMoodDrawer({
         data-testid="audio-mood-trigger"
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`Sound and Atmosphere: ${muted ? 'Muted' : activeMood.name}`}
-        title={muted ? 'Audio Muted — Open Sound & Atmosphere' : `Atmosphere: ${activeMood.name}`}
+        aria-label={`Sound and Atmosphere: ${muted ? 'Muted' : isAmbientActive ? activeMood.name : 'SFX Only'}`}
+        title={
+          muted
+            ? 'Audio Muted — Open Sound & Atmosphere'
+            : mood !== 'off' && safeAmbientPct === 0
+              ? `${activeMood.name} (Atmosphere Volume 0%)`
+              : `Atmosphere: ${activeMood.name}`
+        }
         onClick={() => {
           soundEffects.unlockAudio()
           ambientSoundscapes.unlockAudio()
@@ -226,7 +255,7 @@ export function AudioMoodDrawer({
           />
         </span>
         <span className="hidden sm:inline max-w-[76px] truncate">
-          {muted ? 'Muted' : mood === 'off' ? 'SFX' : activeMood.shortLabel}
+          {muted ? 'Muted' : !isAmbientActive ? 'SFX' : activeMood.shortLabel}
         </span>
         {isAmbientActive && (
           <span
@@ -342,7 +371,7 @@ export function AudioMoodDrawer({
                 <div className="grid grid-cols-3 gap-1.5">
                   {COZY_PRESETS.map((preset) => {
                     const PresetIcon = MOOD_ICONS[preset.iconName] ?? Sparkles
-                    const isActive = mood === preset.moodId && !muted
+                    const isActive = mood === preset.moodId && !muted && safeAmbientPct > 0
                     return (
                       <button
                         key={preset.id}
@@ -403,8 +432,16 @@ export function AudioMoodDrawer({
                       <button
                         type="button"
                         data-testid="audio-test-sfx"
+                        disabled={muted || safeSfxPct === 0}
+                        title={
+                          muted
+                            ? 'Unmute audio to preview board sounds'
+                            : safeSfxPct === 0
+                              ? 'Raise Board Sounds volume above 0% to preview'
+                              : 'Preview board piece & lock-in sounds'
+                        }
                         onClick={handleTestSfx}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition ${
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition disabled:opacity-45 disabled:cursor-not-allowed ${
                           previewPulse
                             ? 'border-[#81b64c] bg-[#81b64c]/20 text-[#a3d160]'
                             : 'border-[#4a4742] bg-[#302e2b] text-stone-200 hover:border-[#81b64c]'

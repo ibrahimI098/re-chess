@@ -116,6 +116,18 @@ function shouldSkipCoinRollup(): boolean {
   return false
 }
 
+function buildChessFromHistory(startFen: string, sans: string[]): Chess {
+  const c = new Chess(startFen)
+  for (const san of sans) {
+    try {
+      c.move(san)
+    } catch {
+      break
+    }
+  }
+  return c
+}
+
 interface DualBoardArenaProps {
   puzzle: BlueprintPuzzle
   skinId: PieceSkinId
@@ -163,6 +175,7 @@ interface DualBoardArenaProps {
   architectTitle?: string
   isNewPersonalBest?: boolean
   onFlowStreak?: (streak: number) => void
+  lockTimerOnReset?: boolean
 }
 
 export function DualBoardArena({
@@ -205,6 +218,7 @@ export function DualBoardArena({
   architectTitle,
   isNewPersonalBest = false,
   onFlowStreak,
+  lockTimerOnReset = false,
 }: DualBoardArenaProps) {
   const initialFen = customBoardPositionFen ?? new Chess().fen()
   const [fenHistory, setFenHistory] = useState<string[]>([initialFen])
@@ -226,12 +240,14 @@ export function DualBoardArena({
   const [rewindsUsed, setRewindsUsed] = useState(0)
 
   const startTimeRef = useRef<number>(Date.now())
+  const settledRef = useRef<boolean>(false)
   const aiReplyTimerRef = useRef<number | null>(null)
   const moveListRef = useRef<HTMLDivElement | null>(null)
   const outcomeBannerRef = useRef<HTMLDivElement | null>(null)
   const shortcutRef = useRef<{
     solved: boolean
     failed: boolean
+    replayOpen: boolean
     hideHandHoldingHints: boolean
     canPlayNext: boolean
     showHint: () => void
@@ -267,6 +283,7 @@ export function DualBoardArena({
       window.clearTimeout(aiReplyTimerRef.current)
       aiReplyTimerRef.current = null
     }
+    settledRef.current = false
     const startFen = customBoardPositionFen ?? new Chess().fen()
     setFenHistory([startFen])
     setSanHistory([])
@@ -306,7 +323,7 @@ export function DualBoardArena({
       setAnimatedCoins(0)
       return
     }
-    const targetCoins = Math.max(earnedCoinsOnSolve, coinReward)
+    const targetCoins = coinReward > 0 ? coinReward : earnedCoinsOnSolve
     if (targetCoins <= 0 || shouldSkipCoinRollup()) {
       setAnimatedCoins(targetCoins)
       return
@@ -395,6 +412,8 @@ export function DualBoardArena({
     if (replayIndex === null) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
         soundEffects.playUiClick()
         setReplayIndex(null)
         setReplayPlaying(false)
@@ -404,8 +423,12 @@ export function DualBoardArena({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [replayIndex])
 
+  const startFen = fenHistory[0]
   const currentFen = fenHistory[fenHistory.length - 1]
-  const currentChess = useMemo(() => new Chess(currentFen), [currentFen])
+  const currentChess = useMemo(
+    () => buildChessFromHistory(startFen, sanHistory),
+    [startFen, sanHistory]
+  )
   const targetChess = useMemo(() => new Chess(puzzle.targetFen), [puzzle.targetFen])
 
   const matchEval = useMemo(
@@ -469,9 +492,9 @@ export function DualBoardArena({
   }
 
   const commitMovedObjects = (movesToCommit: Move[]) => {
-    if (movesToCommit.length === 0 || solved || failed) return
+    if (movesToCommit.length === 0 || solved || failed || settledRef.current) return
 
-    const nextChess = new Chess(currentFen)
+    const nextChess = buildChessFromHistory(startFen, sanHistory)
     const addedFens: string[] = []
     const addedSans: string[] = []
     const addedTimed: TimedMove[] = []
@@ -527,6 +550,7 @@ export function DualBoardArena({
     }
 
     if (nextEval.isComplete) {
+      settledRef.current = true
       const finalPlayerMoves = singleSideColor
         ? newSanHistory.filter((_, idx) => (idx % 2 === 0 ? 'w' : 'b') === singleSideColor).length
         : newSanHistory.length
@@ -562,6 +586,7 @@ export function DualBoardArena({
 
     if (!singleSideColor && enforceSoloStakes) {
       if (nextChess.isGameOver()) {
+        settledRef.current = true
         soundEffects.playDefeat()
         setFailed({
           headline: nextChess.isCheckmate() ? 'Checkmate on Board' : 'Game Over Before Blueprint',
@@ -579,6 +604,7 @@ export function DualBoardArena({
         { allowPromotionRecovery: false }
       )
       if (!soloFeasibility.feasible) {
+        settledRef.current = true
         soundEffects.playDefeat()
         setFailed({
           headline: 'Formation Broken!',
@@ -590,6 +616,7 @@ export function DualBoardArena({
       }
       const soloEffAfter = newSanHistory.length + rewindsUsed * 2
       if (moveBudget && soloEffAfter >= moveBudget) {
+        settledRef.current = true
         soundEffects.playDefeat()
         setFailed({
           headline: 'Out of Moves!',
@@ -615,6 +642,7 @@ export function DualBoardArena({
         lastMoveColor: latestMove.color,
       })
       if (outcome.status === 'failed') {
+        settledRef.current = true
         setFailed({ headline: outcome.headline, explanation: outcome.explanation })
         soundEffects.playDefeat()
         setNudge(null)
@@ -676,7 +704,7 @@ export function DualBoardArena({
   }, [currentFen, solved, failed, singleSideColor, evalPuzzle, opponentAggression])
 
   const executeMove = (from: Square, to: Square, promotion?: PieceSymbol) => {
-    if (solved || failed) return
+    if (solved || failed || settledRef.current) return
     if (singleSideColor && currentChess.turn() !== singleSideColor) return
     if (singleSideColor && blockSelfBreakingMoves) {
       const check = isSelfBreakingMove(
@@ -694,7 +722,7 @@ export function DualBoardArena({
         return
       }
     }
-    const temp = new Chess(currentFen)
+    const temp = buildChessFromHistory(startFen, sanHistory)
     let moved: Move | null = null
     try {
       moved = temp.move({ from, to, promotion })
@@ -712,7 +740,7 @@ export function DualBoardArena({
   }
 
   const handleShowHint = () => {
-    if (solved || failed) return
+    if (solved || failed || settledRef.current) return
     if (singleSideColor && currentChess.turn() !== singleSideColor) return
     const hint = singleSideColor
       ? getStoryRivalAwareHint(
@@ -730,13 +758,13 @@ export function DualBoardArena({
   }
 
   const handleDemoMove = () => {
-    if (solved || failed) return
+    if (solved || failed || settledRef.current) return
     if (aiReplyTimerRef.current !== null) {
       window.clearTimeout(aiReplyTimerRef.current)
       aiReplyTimerRef.current = null
     }
 
-    const workChess = new Chess(currentFen)
+    const workChess = buildChessFromHistory(startFen, sanHistory)
     let workSans = [...sanHistory]
     const queuedMoves: Move[] = []
 
@@ -794,7 +822,8 @@ export function DualBoardArena({
   }
 
   const handleRewind = () => {
-    if (fenHistory.length <= 1 || solved || failed) return
+    if (fenHistory.length <= 1 || solved || failed || settledRef.current) return
+    if (singleSideColor && playerMovesCount === 0) return
     if ((singleSideColor || enforceSoloStakes) && moveBudget && effectiveMoves + 1 >= moveBudget) {
       soundEffects.playBlocked()
       haptics.blocked()
@@ -823,17 +852,10 @@ export function DualBoardArena({
     const trimmedSans = sanHistory.slice(0, Math.max(0, targetLen - 1))
 
     // Restore the previous move's { from, to } highlight from replayed history
+    const rewoundChess = buildChessFromHistory(trimmedFens[0], trimmedSans)
     let restoredLastMove: { from: Square; to: Square } | null = null
     if (trimmedSans.length > 0) {
-      const probe = new Chess(trimmedFens[0])
-      for (const san of trimmedSans) {
-        try {
-          probe.move(san)
-        } catch {
-          break
-        }
-      }
-      const verboseHistory = probe.history({ verbose: true })
+      const verboseHistory = rewoundChess.history({ verbose: true })
       const priorMove = verboseHistory[verboseHistory.length - 1]
       if (priorMove) {
         restoredLastMove = { from: priorMove.from, to: priorMove.to }
@@ -849,7 +871,7 @@ export function DualBoardArena({
     setActiveHint(null)
     setLastMove(restoredLastMove)
     setNudge('Stepped back cleanly (+2 move penalty). Keep sculpting!')
-    onStateChange?.(new Chess(trimmedFens[trimmedFens.length - 1]), trimmedSans)
+    onStateChange?.(rewoundChess, trimmedSans)
   }
 
   const handleReset = () => {
@@ -859,6 +881,7 @@ export function DualBoardArena({
       window.clearTimeout(aiReplyTimerRef.current)
       aiReplyTimerRef.current = null
     }
+    settledRef.current = false
     const resetFen = customBoardPositionFen ?? new Chess().fen()
     setFenHistory([resetFen])
     setSanHistory([])
@@ -866,8 +889,13 @@ export function DualBoardArena({
     setLastMove(null)
     lockStreakRef.current = 0
     setLockStreak(0)
+    setSelectedPiece(null)
     setActiveHint(null)
-    setRewindsUsed(0)
+    if (!lockTimerOnReset) {
+      setRewindsUsed(0)
+      startTimeRef.current = Date.now()
+      setElapsedMs(0)
+    }
     setSolved(false)
     setFailed(null)
     setEarnedCoinsOnSolve(0)
@@ -876,21 +904,24 @@ export function DualBoardArena({
     setShareFeedback(null)
     setReplayIndex(null)
     setReplayPlaying(false)
+    setGhostProgressCount(0)
+    setGhostFinishedMs(null)
     if (lockGhostOverlay) {
       setShowGhostOverlay(false)
     } else if (initialGhostOverlay !== undefined) {
       setShowGhostOverlay(initialGhostOverlay)
     }
-    startTimeRef.current = Date.now()
-    setElapsedMs(0)
     setNudge('Board reset to starting squares.')
     onStateChange?.(new Chess(resetFen), [])
   }
 
   const buildGhostPayload = (): GhostChallengePayload => ({
     seed: puzzle.seed,
-    plyCount: puzzle.parMoves,
+    plyCount: puzzle.solutionSan.length,
     targetMode: puzzle.targetMode,
+    difficulty: puzzle.difficulty,
+    forgiving: puzzle.forgiving,
+    solutionSan: puzzle.solutionSan,
     creatorName: playerDisplayName?.trim() || 'You (Blueprint Builder)',
     ghostMoves: timedMoves,
     parMoves: puzzle.parMoves,
@@ -1017,10 +1048,19 @@ export function DualBoardArena({
     }
   }, [sanHistory.length])
 
+  const memoHintSquares = useMemo(
+    () =>
+      activeHint && !activeHint.recommendRewind
+        ? { from: activeHint.from, to: activeHint.to }
+        : null,
+    [activeHint]
+  )
+
   // Keyboard shortcuts: H = Hint, N = Play 1 Move, U = Rewind, Enter = Next Board (when solved)
   shortcutRef.current = {
     solved,
     failed: Boolean(failed),
+    replayOpen: replayIndex !== null,
     hideHandHoldingHints,
     canPlayNext: Boolean(solved && showPlayNextButton && onPlayNext),
     showHint: handleShowHint,
@@ -1033,7 +1073,7 @@ export function DualBoardArena({
   }
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return
       const target = e.target as HTMLElement | null
       if (
         target &&
@@ -1045,7 +1085,8 @@ export function DualBoardArena({
         return
       }
       const cur = shortcutRef.current
-      if (!cur) return
+      if (!cur || cur.replayOpen) return
+      if (document.querySelector('[role="dialog"]')) return
       if (cur.canPlayNext && e.key === 'Enter') {
         if (target && (target.tagName === 'BUTTON' || target.tagName === 'A')) {
           return
@@ -1206,7 +1247,7 @@ export function DualBoardArena({
       {/* Outcome Banners directly under the compact match bar so wins & fails are immediately visible without scrolling */}
       <div ref={outcomeBannerRef}>
         {solved && (() => {
-          const displayEarnedCoins = Math.max(earnedCoinsOnSolve, coinReward)
+          const displayEarnedCoins = coinReward > 0 ? coinReward : earnedCoinsOnSolve
           const shownCoins = shouldSkipCoinRollup() ? displayEarnedCoins : animatedCoins
           const victoryPraise = getVictoryPraise(starsCount, rewindsUsed, puzzle.id)
           if (suppressVictoryFx) {
@@ -1606,11 +1647,7 @@ export function DualBoardArena({
                   targetMode={evalPuzzle.targetMode}
                   targetSpecs={evalPuzzle.targetSpecs}
                   matchedSquares={matchEval.matchedSquares}
-                  hintSquares={
-                    activeHint && !activeHint.recommendRewind
-                      ? { from: activeHint.from, to: activeHint.to }
-                      : null
-                  }
+                  hintSquares={memoHintSquares}
                   lastMove={lastMove}
                   flowStreak={lockStreak}
                   onSelectPiece={(p) => setSelectedPiece(p)}
@@ -1729,7 +1766,13 @@ export function DualBoardArena({
               type="button"
               title="Rewind 1 move (+2 move penalty) (U)"
               onClick={handleRewind}
-              disabled={fenHistory.length <= 1 || solved || Boolean(failed) || isRewindBlockedByBudget}
+              disabled={
+                fenHistory.length <= 1 ||
+                Boolean(singleSideColor && playerMovesCount === 0) ||
+                solved ||
+                Boolean(failed) ||
+                isRewindBlockedByBudget
+              }
               className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg bg-[#302e2b] hover:bg-[#3d3b38] disabled:opacity-40 text-stone-200 border border-[#4a4742] text-xs font-semibold transition cursor-pointer touch-manipulation"
             >
               <Undo2 className="w-3.5 h-3.5" />
@@ -1935,7 +1978,12 @@ export function DualBoardArena({
                 type="button"
                 onClick={() => {
                   soundEffects.playUiClick()
-                  setReplayPlaying((p) => !p)
+                  if (!replayPlaying && replayIndex >= sanHistory.length) {
+                    setReplayIndex(0)
+                    setReplayPlaying(true)
+                  } else {
+                    setReplayPlaying((p) => !p)
+                  }
                 }}
                 className="chess-btn-primary inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-lg text-xs cursor-pointer touch-manipulation"
               >

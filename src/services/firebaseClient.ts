@@ -1,6 +1,6 @@
-import { getApps, initializeApp, type FirebaseApp } from 'firebase/app'
+import { deleteApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app'
 import { getAuth, type Auth } from 'firebase/auth'
-import { getFirestore, type Firestore } from 'firebase/firestore'
+import { getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore'
 
 export interface FirebaseWebConfig {
   apiKey: string
@@ -13,6 +13,41 @@ export interface FirebaseWebConfig {
 }
 
 const CUSTOM_CONFIG_KEY = 'rechess_firebase_config_v1'
+const APP_NAME_PREFIX = 'rechess-'
+
+function hashFirebaseConfig(cfg: FirebaseWebConfig): string {
+  const sig = [
+    cfg.apiKey,
+    cfg.authDomain,
+    cfg.projectId,
+    cfg.storageBucket ?? '',
+    cfg.messagingSenderId ?? '',
+    cfg.appId ?? '',
+    cfg.databaseURL ?? '',
+  ].join('|')
+  let h = 2166136261
+  for (let i = 0; i < sig.length; i++) {
+    h ^= sig.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(36)
+}
+
+function getAppNameForConfig(cfg: FirebaseWebConfig): string {
+  return `${APP_NAME_PREFIX}${cfg.projectId}-${hashFirebaseConfig(cfg)}`
+}
+
+function cleanupStaleFirebaseApps(keepAppName?: string): void {
+  try {
+    for (const app of getApps()) {
+      if (app.name.startsWith(APP_NAME_PREFIX) && app.name !== keepAppName) {
+        void deleteApp(app).catch(() => {})
+      }
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+}
 
 export function parseFirebaseConfigSnippet(input: string): FirebaseWebConfig | null {
   const trimmed = input.trim()
@@ -20,7 +55,7 @@ export function parseFirebaseConfigSnippet(input: string): FirebaseWebConfig | n
 
   try {
     const json = JSON.parse(trimmed) as Partial<FirebaseWebConfig>
-    if (json.apiKey && json.authDomain && json.projectId) {
+    if (json && typeof json === 'object' && json.apiKey && json.authDomain && json.projectId) {
       return {
         apiKey: String(json.apiKey).trim(),
         authDomain: String(json.authDomain).trim(),
@@ -92,11 +127,26 @@ export function getStoredFirebaseConfig(): FirebaseWebConfig | null {
 }
 
 export function saveCustomFirebaseConfig(cfg: FirebaseWebConfig) {
-  localStorage.setItem(CUSTOM_CONFIG_KEY, JSON.stringify(cfg))
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CUSTOM_CONFIG_KEY, JSON.stringify(cfg))
+    }
+  } catch {
+    // Ignore quota or restricted storage errors
+  }
+  cleanupStaleFirebaseApps(getAppNameForConfig(cfg))
 }
 
 export function clearCustomFirebaseConfig() {
-  localStorage.removeItem(CUSTOM_CONFIG_KEY)
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(CUSTOM_CONFIG_KEY)
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  const envCfg = getEnvFirebaseConfig()
+  cleanupStaleFirebaseApps(envCfg ? getAppNameForConfig(envCfg) : undefined)
 }
 
 export function getActiveFirebaseConfig(): FirebaseWebConfig | null {
@@ -111,6 +161,14 @@ export interface FirebaseServiceBundle {
   projectId?: string
 }
 
+function getOrInitializeFirestore(app: FirebaseApp): Firestore {
+  try {
+    return initializeFirestore(app, { ignoreUndefinedProperties: true })
+  } catch {
+    return getFirestore(app)
+  }
+}
+
 export function getFirebaseServices(): FirebaseServiceBundle {
   const cfg = getActiveFirebaseConfig()
   if (!cfg) {
@@ -118,11 +176,11 @@ export function getFirebaseServices(): FirebaseServiceBundle {
   }
 
   try {
-    const appName = `rechess-${cfg.projectId}-${cfg.apiKey.slice(-6)}`
+    const appName = getAppNameForConfig(cfg)
     const existing = getApps().find((a) => a.name === appName)
     const app = existing ?? initializeApp(cfg, appName)
     const auth = getAuth(app)
-    const db = getFirestore(app)
+    const db = getOrInitializeFirestore(app)
     return {
       mode: 'firebase-cloud',
       app,

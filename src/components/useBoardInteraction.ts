@@ -1,5 +1,5 @@
 import { Chess, type Color, type Move, type PieceSymbol, type Square } from 'chess.js'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { haptics } from '../utils/haptics'
 
@@ -41,6 +41,9 @@ export function useBoardInteraction({
     to: Square
   } | null>(null)
 
+  const onSelectPieceRef = useRef(onSelectPiece)
+  onSelectPieceRef.current = onSelectPiece
+
   const fen = chess.fen()
   const turn: Color = chess.turn()
   const inCheck = chess.inCheck()
@@ -49,7 +52,7 @@ export function useBoardInteraction({
     setSelectedSquare(null)
     setLegalTargets(new Map())
     setPendingPromotion(null)
-    onSelectPiece?.(null, null)
+    onSelectPieceRef.current?.(null, null)
   }
 
   // Clear active square selection if the position changes externally (AI reply, rewind, reset)
@@ -57,23 +60,33 @@ export function useBoardInteraction({
     setSelectedSquare(null)
     setLegalTargets(new Map())
     setPendingPromotion(null)
+    onSelectPieceRef.current?.(null, null)
   }, [fen])
+
+  // Clear selection & pending promotion if board becomes non-interactive (timeout, solve, lock)
+  useEffect(() => {
+    if (interactive) return
+    setSelectedSquare(null)
+    setLegalTargets(new Map())
+    setPendingPromotion(null)
+    onSelectPieceRef.current?.(null, null)
+  }, [interactive])
 
   // Escape key cleanly deselects active square or cancels pending promotion
   useEffect(() => {
     if (!selectedSquare && !pendingPromotion) return
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.defaultPrevented) return
       if (pendingPromotion) {
         setPendingPromotion(null)
         setSelectedSquare(null)
         setLegalTargets(new Map())
-        onSelectPiece?.(null, null)
+        onSelectPieceRef.current?.(null, null)
         soundEffects.playUiClick()
       } else if (selectedSquare) {
         setSelectedSquare(null)
         setLegalTargets(new Map())
-        onSelectPiece?.(null, null)
+        onSelectPieceRef.current?.(null, null)
         soundEffects.playUiClick()
       }
     }
@@ -81,7 +94,7 @@ export function useBoardInteraction({
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [selectedSquare, pendingPromotion, onSelectPiece])
+  }, [selectedSquare, pendingPromotion])
 
   const selectSquare = (sq: Square, pieceType: PieceSymbol): boolean => {
     const verboseMoves = chess.moves({ square: sq, verbose: true })

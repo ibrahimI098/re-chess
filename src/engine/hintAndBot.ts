@@ -37,6 +37,7 @@ export interface GuidedHint {
   moveSan: string
   from: Square
   to: Square
+  promotion?: PieceSymbol
   reason: string
   recommendRewind: boolean
 }
@@ -215,7 +216,7 @@ function estimateTargetDistance(
       piecesByColor[cell.color].push({
         idx,
         type: cell.type,
-        isLight: (c + rank) % 2 === 1,
+        isLight: (c + rank) % 2 === 0,
       })
     }
   }
@@ -349,6 +350,7 @@ export function getNextGuidedHint(
         moveSan: match.san,
         from: match.from,
         to: match.to,
+        promotion: match.promotion,
         reason: `Blueprint Step ${moveHistorySan.length + 1} of ${puzzle.solutionSan.length}: Move ${match.color === 'w' ? 'White' : 'Black'}'s ${describePiece(match.piece)} from ${match.from} to ${match.to}.`,
         recommendRewind: false,
       }
@@ -439,6 +441,7 @@ export function getNextGuidedHint(
           moveSan: m.san,
           from: m.from,
           to: m.to,
+          promotion: m.promotion,
           reason: winsNow
             ? `Winning Move! Moving ${describePiece(m.piece)} to ${m.to} completes the target board!`
             : `Blueprint Step: Move ${m.color === 'w' ? 'White' : 'Black'}'s ${describePiece(m.piece)} from ${m.from} to ${m.to}.`,
@@ -475,15 +478,18 @@ export function getNextGuidedHint(
           moveSan: m.san,
           from: m.from,
           to: m.to,
+          promotion: m.promotion,
           reason: `Winning Move! Moving ${describePiece(m.piece)} to ${m.to} completes the target board!`,
           recommendRewind: false,
         }
       }
 
+      const nextPosCount = posCounts.get(fenPositionKey(work.fen())) ?? 0
       if (
         m.san.includes('#') ||
         work.isInsufficientMaterial() ||
-        work.isDrawByFiftyMoves()
+        work.isDrawByFiftyMoves() ||
+        nextPosCount >= 2
       ) {
         continue
       }
@@ -512,7 +518,7 @@ export function getNextGuidedHint(
           score -= 45
         }
       }
-      if ((posCounts.get(fenPositionKey(work.fen())) ?? 0) >= 1) {
+      if (nextPosCount >= 1) {
         score -= 350
       }
       if (score > bestScore && !m.san.includes('+') && work.isStalemate()) {
@@ -543,6 +549,7 @@ export function getNextGuidedHint(
     moveSan: bestMove.san,
     from: bestMove.from,
     to: bestMove.to,
+    promotion: bestMove.promotion,
     reason: `Suggested Move: ${bestMove.color === 'w' ? 'White' : 'Black'}'s ${describePiece(bestMove.piece)} ${bestMove.from} → ${bestMove.to} keeps your board recoverable and moves closer to the blueprint.`,
     recommendRewind: false,
   }
@@ -559,7 +566,8 @@ export function chooseSabotageBotMove(
   chess: Chess,
   botState: SideSabotageState,
   humanState: SideSabotageState,
-  targetMode: TargetMode
+  targetMode: TargetMode,
+  positionCounts?: Map<string, number>
 ): Move | null {
   const legal = chess.moves({ verbose: true })
   if (legal.length === 0) return null
@@ -567,6 +575,27 @@ export function chooseSabotageBotMove(
   const botColor: Color = botState.color
   const humanColor: Color = humanState.color
   const work = new Chess(chess.fen())
+
+  // Preserve real threefold-repetition history even when cloning via FEN
+  let priorCounts = positionCounts
+  if (!priorCounts) {
+    const hist = chess.history()
+    if (hist.length > 0) {
+      priorCounts = new Map<string, number>()
+      const replay = new Chess()
+      priorCounts.set(fenPositionKey(replay.fen()), 1)
+      for (let i = 0; i < hist.length; i++) {
+        try {
+          const mv = replay.move(hist[i])
+          if (!mv) break
+          const pk = fenPositionKey(replay.fen())
+          priorCounts.set(pk, (priorCounts.get(pk) ?? 0) + 1)
+        } catch {
+          break
+        }
+      }
+    }
+  }
 
   const curBotEval = evaluateTargetMatch(work, '', targetMode, botState.targetSpecs, botColor)
   const curHumanEval = evaluateTargetMatch(
@@ -630,10 +659,13 @@ export function chooseSabotageBotMove(
       }
 
       // 3. Draw/Stalemate awareness based on current Net Points lead
+      const isThreefold =
+        (priorCounts ? (priorCounts.get(fenPositionKey(work.fen())) ?? 0) >= 2 : false) ||
+        work.isThreefoldRepetition()
       const isDrawish =
         work.isInsufficientMaterial() ||
         work.isDrawByFiftyMoves() ||
-        work.isThreefoldRepetition()
+        isThreefold
       if (isDrawish) {
         const drawUtility = botProjectedFinal > humanProjectedFinal ? 400 : -600
         if (drawUtility > bestUtility) {

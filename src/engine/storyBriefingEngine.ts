@@ -273,11 +273,11 @@ function buildBundleForSlice(
       squareToTracker.set(moved.to, mover)
     }
 
-    // Also track Rook jump on castling
-    if (moved.san === 'O-O' || moved.san === 'O-O-O') {
+    // Also track Rook jump on castling (including castling with check/mate like O-O+)
+    if (moved.flags.includes('k') || moved.flags.includes('q')) {
       const rank = moved.color === 'w' ? '1' : '8'
-      const rFrom = `${moved.san === 'O-O' ? 'h' : 'a'}${rank}` as Square
-      const rTo = `${moved.san === 'O-O' ? 'f' : 'd'}${rank}` as Square
+      const rFrom = `${moved.flags.includes('k') ? 'h' : 'a'}${rank}` as Square
+      const rTo = `${moved.flags.includes('k') ? 'f' : 'd'}${rank}` as Square
       const rook = squareToTracker.get(rFrom)
       squareToTracker.delete(rFrom)
       if (rook) {
@@ -722,6 +722,20 @@ export function estimateMinPlayerMovesToFinish(
   const hasUnmatchedRook = unmatched.some((s) => s.piece === 'r')
   if (hasUnmatchedKing && hasUnmatchedRook) {
     lb -= 1
+  } else if (scopedPuzzle.targetMode === 'lit-cells' && unmatched.length >= 2) {
+    const castlingRights = chess.fen().split(' ')[2] ?? ''
+    const unmatchedSqSet = new Set<Square>(unmatched.map((s) => s.square))
+    const canDiscountKingside =
+      playerColor === 'w'
+        ? castlingRights.includes('K') && unmatchedSqSet.has('g1') && unmatchedSqSet.has('f1')
+        : castlingRights.includes('k') && unmatchedSqSet.has('g8') && unmatchedSqSet.has('f8')
+    const canDiscountQueenside =
+      playerColor === 'w'
+        ? castlingRights.includes('Q') && unmatchedSqSet.has('c1') && unmatchedSqSet.has('d1')
+        : castlingRights.includes('q') && unmatchedSqSet.has('c8') && unmatchedSqSet.has('d8')
+    if (canDiscountKingside || canDiscountQueenside) {
+      lb -= 1
+    }
   }
   return Math.max(0, lb)
 }
@@ -741,9 +755,17 @@ export function evaluateStoryOutcome(params: {
   effectiveMoves: number
   moveBudget?: number
   lastMoveColor: Color
+  isThreefold?: boolean
 }): StoryOutcome {
-  const { chess, scopedPuzzle, playerColor, effectiveMoves, moveBudget, lastMoveColor } =
-    params
+  const {
+    chess,
+    scopedPuzzle,
+    playerColor,
+    effectiveMoves,
+    moveBudget,
+    lastMoveColor,
+    isThreefold,
+  } = params
 
   const evalRes = evaluateTargetMatch(
     chess,
@@ -772,7 +794,7 @@ export function evaluateStoryOutcome(params: {
         }
   }
 
-  if (chess.isStalemate() || chess.isDraw()) {
+  if (chess.isStalemate() || chess.isDraw() || Boolean(isThreefold)) {
     return {
       status: 'failed',
       headline: 'Board Ended in a Draw',
@@ -998,7 +1020,7 @@ function sqToGrid(sq: Square): { r: number; c: number; idx: number; isLight: boo
   const c = FILES.indexOf(sq[0] as (typeof FILES)[number])
   const rank = Number(sq[1])
   const r = 8 - rank
-  return { r, c, idx: r * 8 + c, isLight: (c + rank) % 2 === 1 }
+  return { r, c, idx: r * 8 + c, isLight: (c + rank) % 2 === 0 }
 }
 
 /**
@@ -1139,7 +1161,7 @@ function estimateFormationDistance(
         playerPieces.push({
           idx,
           type: cell.type,
-          isLight: (c + rank) % 2 === 1,
+          isLight: (c + rank) % 2 === 0,
         })
       }
     }
@@ -1275,6 +1297,21 @@ export function pickStoryOpponentReply(
 
   const noPunish = !lineState.deviated
 
+  // Track real position counts from sanHistory so threefold repetition is detected accurately
+  const oppPosCounts = new Map<string, number>()
+  const histReplay = new Chess()
+  oppPosCounts.set(fenPositionKey(histReplay.fen()), 1)
+  for (let i = 0; i < sanHistory.length; i++) {
+    try {
+      const hm = histReplay.move(sanHistory[i])
+      if (!hm) break
+      const pk = fenPositionKey(histReplay.fen())
+      oppPosCounts.set(pk, (oppPosCounts.get(pk) ?? 0) + 1)
+    } catch {
+      break
+    }
+  }
+
   // 3. Score candidate moves using in-place move/undo
   const curEval = evaluateTargetMatch(
     work,
@@ -1402,9 +1439,12 @@ export function pickStoryOpponentReply(
 
       // H. Terminal outcomes (chess.js SAN already marks checkmate with '#')
       const isMate = m.san.includes('#')
+      const isThreefold =
+        (oppPosCounts.get(fenPositionKey(work.fen())) ?? 0) >= 2 ||
+        work.isThreefoldRepetition()
       if (isMate) {
         score += noPunish ? -5000 : aggression >= 0.7 ? 2000 : -500
-      } else if (work.isInsufficientMaterial() || work.isDrawByFiftyMoves() || work.isThreefoldRepetition()) {
+      } else if (work.isInsufficientMaterial() || work.isDrawByFiftyMoves() || isThreefold) {
         score -= noPunish ? 5000 : 800
       } else if (score > bestScore && !m.san.includes('+') && work.isStalemate()) {
         // Only pay stalemate move-gen cost if this move would actually become the new bestMove
@@ -1530,6 +1570,7 @@ export function getStoryRivalAwareHint(
           moveSan: exact.san,
           from: exact.from,
           to: exact.to,
+          promotion: exact.promotion,
           reason: `Blueprint Step: move your ${PIECE_LABELS[exact.piece]} ${exact.from} → ${exact.to}.`,
           recommendRewind: false,
         }
@@ -1561,6 +1602,7 @@ export function getStoryRivalAwareHint(
           moveSan: match.san,
           from: match.from,
           to: match.to,
+          promotion: match.promotion,
           reason: `Blueprint Step: move your ${PIECE_LABELS[match.piece]} ${match.from} → ${match.to}.`,
           recommendRewind: false,
         }
@@ -1619,15 +1661,18 @@ export function getStoryRivalAwareHint(
           moveSan: m.san,
           from: m.from,
           to: m.to,
+          promotion: m.promotion,
           reason: `Winning Move! Move your ${PIECE_LABELS[m.piece]} ${m.from} → ${m.to} to finish your formation!`,
           recommendRewind: false,
         }
       }
 
+      const nextPosCount = posCounts.get(fenPositionKey(work.fen())) ?? 0
       if (
         m.san.includes('#') ||
         work.isInsufficientMaterial() ||
         work.isDrawByFiftyMoves() ||
+        nextPosCount >= 2 ||
         !isStoryFormationIntact(work, scoped, playerColor).intact
       ) {
         continue
@@ -1655,7 +1700,7 @@ export function getStoryRivalAwareHint(
           }
         }
       }
-      const repeatedPos = (posCounts.get(fenPositionKey(work.fen())) ?? 0) >= 1
+      const repeatedPos = nextPosCount >= 1
 
       const score =
         -100 * dist +
@@ -1687,7 +1732,8 @@ export function getStoryRivalAwareHint(
     let safe = false
     try {
       const oppMoves = work.moves({ verbose: true })
-      if (oppMoves.length > 0 && !work.isThreefoldRepetition()) {
+      const nextPosCount = posCounts.get(fenPositionKey(work.fen())) ?? 0
+      if (oppMoves.length > 0 && nextPosCount < 2 && !work.isThreefoldRepetition()) {
         safe = !rivalCanPunish(work, scoped, playerColor, aggression, oppMoves)
       }
     } finally {
@@ -1707,6 +1753,7 @@ export function getStoryRivalAwareHint(
         moveSan: bestSafeMove.san,
         from: bestSafeMove.from,
         to: bestSafeMove.to,
+        promotion: bestSafeMove.promotion,
         reason,
         recommendRewind: false,
       }

@@ -373,7 +373,7 @@ export class AmbientSoundscapeEngine {
       return
     }
 
-    if (this.muted) {
+    if (this.muted || this.volume <= 0) {
       if (this.activeLayer) {
         this.fadeOutLayer(this.activeLayer)
         this.activeLayer = null
@@ -391,8 +391,18 @@ export class AmbientSoundscapeEngine {
   }
 
   setVolume(vol: number): void {
+    const prevVol = this.volume
     this.volume = clampVolume(vol)
     this.syncMasterGain()
+
+    if (this.volume <= 0) {
+      if (this.activeLayer) {
+        this.fadeOutLayer(this.activeLayer)
+        this.activeLayer = null
+      }
+    } else if (prevVol <= 0 && !this.muted && this.mood !== 'off' && !this.activeLayer) {
+      this.startMoodLayer(this.mood)
+    }
   }
 
   setMuted(muted: boolean): void {
@@ -406,7 +416,7 @@ export class AmbientSoundscapeEngine {
         this.fadeOutLayer(this.activeLayer)
         this.activeLayer = null
       }
-    } else if (this.mood !== 'off') {
+    } else if (this.mood !== 'off' && this.volume > 0) {
       this.startMoodLayer(this.mood)
     }
   }
@@ -415,7 +425,17 @@ export class AmbientSoundscapeEngine {
     const ctx = this.ensureContext()
     if (!ctx) return
     this.resumeIfNeeded()
-    if (!this.muted && this.mood !== 'off' && !this.activeLayer) {
+    try {
+      // Silent 1-sample unlock pulse for mobile Safari / iOS WebKit
+      const buffer = ctx.createBuffer(1, 1, Math.max(8000, ctx.sampleRate || 44100))
+      const src = ctx.createBufferSource()
+      src.buffer = buffer
+      src.connect(ctx.destination)
+      src.start(0)
+    } catch {
+      // Safe no-op in restricted/headless environments
+    }
+    if (!this.muted && this.volume > 0 && this.mood !== 'off' && !this.activeLayer) {
       this.startMoodLayer(this.mood)
     }
   }
@@ -427,6 +447,7 @@ export class AmbientSoundscapeEngine {
       muted: this.muted,
       isPlaying: Boolean(
         !this.muted &&
+          this.volume > 0 &&
           this.mood !== 'off' &&
           this.activeLayer &&
           !this.activeLayer.disposed
@@ -484,7 +505,8 @@ export class AmbientSoundscapeEngine {
   private resumeIfNeeded(): void {
     if (!this.ctx) return
     try {
-      if (this.ctx.state === 'suspended') {
+      const state = this.ctx.state as string
+      if (state === 'suspended' || state === 'interrupted') {
         const maybePromise = this.ctx.resume()
         if (maybePromise && typeof maybePromise.catch === 'function') {
           maybePromise.catch(() => {})
@@ -532,6 +554,7 @@ export class AmbientSoundscapeEngine {
       this.activeLayer = null
     }
 
+    let layer: ActiveSoundscapeLayer | null = null
     try {
       const now = ctx.currentTime
       const layerGain = ctx.createGain()
@@ -539,7 +562,7 @@ export class AmbientSoundscapeEngine {
       layerGain.gain.linearRampToValueAtTime(1.0, now + FADE_DURATION_SEC)
       layerGain.connect(this.masterGain)
 
-      const layer: ActiveSoundscapeLayer = {
+      layer = {
         id: moodId,
         layerGain,
         nodes: [layerGain],
@@ -552,6 +575,9 @@ export class AmbientSoundscapeEngine {
       this.buildSoundscapeGraph(ctx, layer, moodId)
       this.activeLayer = layer
     } catch {
+      if (layer) {
+        this.teardownLayerImmediately(layer)
+      }
       // Safe fallback in environments with partial WebAudio support
     }
   }
@@ -570,12 +596,20 @@ export class AmbientSoundscapeEngine {
       const ctx = this.ctx
       if (ctx) {
         const now = ctx.currentTime
-        const param = layer.layerGain.gain
-        if (typeof param.cancelScheduledValues === 'function') {
-          param.cancelScheduledValues(now)
+        const param = layer.layerGain.gain as AudioParam & {
+          cancelAndHoldAtTime?: (time: number) => AudioParam
         }
-        const currentVal = Number.isFinite(param.value) && param.value > 0.0001 ? param.value : 1
-        param.setValueAtTime(currentVal, now)
+        // Read current interpolated gain BEFORE cancelling scheduled ramps to avoid snapping to 1.0
+        const rawCurrent = Number.isFinite(param.value) ? param.value : 1
+        const currentVal = Math.max(0.0001, Math.min(1, rawCurrent))
+        if (typeof param.cancelAndHoldAtTime === 'function') {
+          param.cancelAndHoldAtTime(now)
+        } else {
+          if (typeof param.cancelScheduledValues === 'function') {
+            param.cancelScheduledValues(now)
+          }
+          param.setValueAtTime(currentVal, now)
+        }
         param.linearRampToValueAtTime(0.0001, now + FADE_DURATION_SEC)
       }
     } catch {
@@ -674,7 +708,7 @@ export class AmbientSoundscapeEngine {
     }
 
     gainNode.connect(layer.layerGain)
-    src.start(ctx.currentTime, randRange(0, 1.5))
+    src.start(ctx.currentTime, randRange(0, Math.max(0, (src.buffer.duration || 4) - 0.2)))
 
     layer.sources.push(src)
     layer.nodes.push(filter, gainNode)
@@ -721,11 +755,14 @@ export class AmbientSoundscapeEngine {
       if (layer.disposed) return
       const handle = setTimeout(() => {
         layer.timers.delete(handle)
-        if (layer.disposed || !this.ctx || this.muted) return
-        try {
-          fire()
-        } catch {
-          // Safe no-op on transient error
+        if (layer.disposed || !this.ctx || this.muted || this.volume <= 0) return
+        // Never pile up scheduled transients while AudioContext clock is frozen (suspended/interrupted)
+        if (this.ctx.state === 'running') {
+          try {
+            fire()
+          } catch {
+            // Safe no-op on transient error
+          }
         }
         enqueue(getDelayMs())
       }, delay)
@@ -754,7 +791,9 @@ export class AmbientSoundscapeEngine {
     const start = ctx.currentTime + (opts.delaySec ?? 0)
     const src = ctx.createBufferSource()
     src.buffer = this.getNoiseBuffer(ctx, opts.color)
-    const offset = randRange(0, 2.0)
+    src.loop = true
+    const maxOffset = Math.max(0, (src.buffer.duration || 4) - 0.1)
+    const offset = maxOffset > 0 ? randRange(0, maxOffset) : 0
 
     const filter = ctx.createBiquadFilter()
     filter.type = opts.filterType

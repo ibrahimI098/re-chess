@@ -84,6 +84,30 @@ function getSynergyComboLabel(combo: number): string {
   return `${combo}× In Sync!`
 }
 
+function buildCoopChess(sans: string[], fallbackFen?: string): Chess {
+  const c = new Chess()
+  let replayOk = true
+  for (const san of sans) {
+    try {
+      c.move(san)
+    } catch {
+      replayOk = false
+      break
+    }
+  }
+  if (replayOk && (!fallbackFen || c.fen() === fallbackFen)) {
+    return c
+  }
+  if (fallbackFen) {
+    try {
+      return new Chess(fallbackFen)
+    } catch {
+      return new Chess()
+    }
+  }
+  return c
+}
+
 export function CoopArenaView({
   profile,
   skinId,
@@ -94,7 +118,7 @@ export function CoopArenaView({
   onToggleGhostDefault,
   onCoopCompleted,
 }: CoopArenaViewProps) {
-  const gmAria = useMemo(() => getCharacter('gm-aria'), [])
+  const gmMark = useMemo(() => getCharacter('gm-mark'), [])
   const sam = useMemo(() => getCharacter('sam'), [])
 
   const [difficulty, setDifficulty] = useState<CoopDifficulty>('easy')
@@ -119,7 +143,7 @@ export function CoopArenaView({
   // Team Synergy Combo & Expressive Partner Reactions
   const [synergyCombo, setSynergyCombo] = useState(0)
   const [peakSynergy, setPeakSynergy] = useState(0)
-  const [partnerReaction, setPartnerReaction] = useState<string>(() => gmAria.intro)
+  const [partnerReaction, setPartnerReaction] = useState<string>(() => gmMark.intro)
   const [partnerExpression, setPartnerExpression] = useState<CharacterExpression>('neutral')
   const movesSinceLockRef = useRef(0)
 
@@ -134,8 +158,8 @@ export function CoopArenaView({
   const coopRole = getCoopRoleForElo(profile.competitiveElo)
 
   const activePartnerId: CharacterId | null =
-    partnerMode === 'learner-ai' ? 'gm-aria' : partnerMode === 'mentor-ai' ? 'sam' : null
-  const activePartner = activePartnerId === 'gm-aria' ? gmAria : activePartnerId === 'sam' ? sam : null
+    partnerMode === 'learner-ai' ? 'gm-mark' : partnerMode === 'mentor-ai' ? 'sam' : null
+  const activePartner = activePartnerId === 'gm-mark' ? gmMark : activePartnerId === 'sam' ? sam : null
 
   useEffect(() => {
     mentorPingRef.current = mentorPing
@@ -166,7 +190,7 @@ export function CoopArenaView({
     [activeSeed, activePlyCount, activeTargetMode]
   )
 
-  const chess = useMemo(() => new Chess(fen), [fen])
+  const chess = useMemo(() => buildCoopChess(sanHistory, fen), [sanHistory, fen])
   const targetChess = useMemo(() => new Chess(puzzle.targetFen), [puzzle.targetFen])
   const matchEval = useMemo(
     () => evaluateTargetMatch(chess, puzzle.targetFen, puzzle.targetMode, puzzle.targetSpecs),
@@ -229,10 +253,14 @@ export function CoopArenaView({
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current)
     if (playClickSound) soundEffects.playUiClick()
     const startFen = new Chess().fen()
+    solvedRef.current = false
+    deadEndRef.current = null
+    mentorPingRef.current = null
     setFen(startFen)
     setFenHistory([startFen])
     setSanHistory([])
     setLastMove(null)
+    setSelectedPiece(null)
     setMentorPing(null)
     setSolved(false)
     setDeadEndReason(null)
@@ -242,7 +270,7 @@ export function CoopArenaView({
     movesSinceLockRef.current = 0
 
     if (partnerMode === 'learner-ai') {
-      setPartnerReaction(gmAria.intro)
+      setPartnerReaction(gmMark.intro)
       setPartnerExpression('neutral')
     } else if (partnerMode === 'mentor-ai') {
       setPartnerReaction(sam.intro)
@@ -264,10 +292,10 @@ export function CoopArenaView({
         ? []
         : [
             {
-              sender: partnerMode === 'learner-ai' ? gmAria.name : 'Table Note',
+              sender: partnerMode === 'learner-ai' ? gmMark.name : 'Table Note',
               text:
                 partnerMode === 'learner-ai'
-                  ? gmAria.intro
+                  ? gmMark.intro
                   : `You’re coaching ${sam.name} (Black)! Send board pings or quick tips to guide every move.`,
             },
           ]
@@ -284,6 +312,7 @@ export function CoopArenaView({
   // Clear pings/chat instantly if switched to Hard Silent Telepathy
   useEffect(() => {
     if (isSilentHard) {
+      mentorPingRef.current = null
       setMentorPing(null)
       setChatLog([])
     }
@@ -296,17 +325,25 @@ export function CoopArenaView({
       setRoomState(updated)
       const nextSanList = updated.sharedSanHistory ?? []
       if (updated.sharedFen) {
-        setFen(updated.sharedFen)
+        let syncedChess: Chess
+        try {
+          syncedChess = buildCoopChess(nextSanList, updated.sharedFen)
+        } catch {
+          return
+        }
+        setFen(syncedChess.fen())
         if (nextSanList.length === 0) {
-          setFenHistory([updated.sharedFen])
+          solvedRef.current = false
+          deadEndRef.current = null
+          setFenHistory([syncedChess.fen()])
           setLastMove(null)
+          setSelectedPiece(null)
           setSolved(false)
           setDeadEndReason(null)
           setNudge(null)
           setSynergyCombo(0)
           movesSinceLockRef.current = 0
         } else {
-          const syncedChess = new Chess(updated.sharedFen)
           const syncedEval = evaluateTargetMatch(
             syncedChess,
             puzzle.targetFen,
@@ -314,6 +351,8 @@ export function CoopArenaView({
             puzzle.targetSpecs
           )
           if (syncedEval.isComplete && !solvedRef.current) {
+            solvedRef.current = true
+            deadEndRef.current = null
             setSolved(true)
             setDeadEndReason(null)
             soundEffects.playVictory()
@@ -323,10 +362,12 @@ export function CoopArenaView({
           } else if (!syncedEval.isComplete) {
             const dead = detectDeadEnd(syncedChess)
             if (dead && !deadEndRef.current) {
+              deadEndRef.current = dead
               setDeadEndReason(dead)
               setSynergyCombo(0)
               soundEffects.playDefeat()
             } else if (!dead) {
+              deadEndRef.current = null
               setDeadEndReason(null)
             }
           }
@@ -334,9 +375,11 @@ export function CoopArenaView({
       }
       if (updated.sharedSanHistory) setSanHistory(updated.sharedSanHistory)
       if (updated.coopDifficulty === 'hard') {
+        mentorPingRef.current = null
         setMentorPing(null)
         setChatLog([])
       } else {
+        mentorPingRef.current = updated.mentorPing ?? null
         setMentorPing(updated.mentorPing ?? null)
         setChatLog((updated.chatMessages ?? []).map((m) => ({ sender: m.sender, text: m.text })))
       }
@@ -345,8 +388,8 @@ export function CoopArenaView({
   }, [roomState?.roomCode, puzzle.id])
 
   const applySharedMove = (from: Square, to: Square, promotion?: PieceSymbol) => {
-    if (solved || deadEndReason) return
-    const next = new Chess(fen)
+    if (solvedRef.current || deadEndRef.current || solved || deadEndReason) return
+    const next = buildCoopChess(sanHistory, fen)
     let moved = null
     try {
       moved = next.move({ from, to, promotion })
@@ -360,11 +403,30 @@ export function CoopArenaView({
     const isCastle = moved.flags.includes('k') || moved.flags.includes('q')
     const isPromotion = Boolean(moved.promotion)
 
+    // Preserve a pre-pinged partner move after player's own turn if still legal for the partner
+    const currentPing = mentorPingRef.current
+    let nextPing: MentorPing | null = null
+    if (currentPing && moved.color !== partnerSide) {
+      const stillLegal = next
+        .moves({ verbose: true })
+        .some((m) => m.from === currentPing.from && m.to === currentPing.to)
+      if (stillLegal) {
+        nextPing = currentPing
+      }
+    }
+
+    const ev = evaluateTargetMatch(next, puzzle.targetFen, puzzle.targetMode, puzzle.targetSpecs)
+    if (ev.isComplete) {
+      solvedRef.current = true
+      deadEndRef.current = null
+    }
+
     setFen(nextFen)
     setFenHistory((prev) => [...prev, nextFen])
     setSanHistory(nextSan)
     setLastMove({ from: moved.from, to: moved.to })
-    setMentorPing(null)
+    mentorPingRef.current = nextPing
+    setMentorPing(nextPing)
     setNudge(null)
 
     if (partnerMode === 'room' && roomState) {
@@ -372,11 +434,10 @@ export function CoopArenaView({
         ...prev,
         sharedFen: nextFen,
         sharedSanHistory: nextSan,
-        mentorPing: null,
+        mentorPing: nextPing,
       }))
     }
 
-    const ev = evaluateTargetMatch(next, puzzle.targetFen, puzzle.targetMode, puzzle.targetSpecs)
     const targetLockedIn = ev.matchedCount > matchEval.matchedCount
 
     // Team Synergy Combo climbs whenever White & Black lock targets cleanly together (with a 1-move setup bridge)
@@ -410,6 +471,7 @@ export function CoopArenaView({
 
     const dead = detectDeadEnd(next)
     if (dead) {
+      deadEndRef.current = dead
       setDeadEndReason(dead)
       setSynergyCombo(0)
       if (activePartner) {
@@ -494,7 +556,7 @@ export function CoopArenaView({
     )
   }
 
-  // Easy Mentor AI Guidance on User's Turn (GM Aria pings best White move)
+  // Easy Mentor AI Guidance on User's Turn (GM Mark pings best White move)
   useEffect(() => {
     if (
       solved ||
@@ -596,7 +658,7 @@ export function CoopArenaView({
       }
 
       if (best && !best.recommendRewind) {
-        applySharedMove(best.from, best.to)
+        applySharedMove(best.from, best.to, best.promotion)
         if (!isSilentHard && partnerMode === 'mentor-ai') {
           setChatLog((prev) => [
             ...prev.slice(-6),
@@ -625,7 +687,7 @@ export function CoopArenaView({
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current)
     const best = getNextGuidedHint(chess, puzzle, sanHistory)
     if (best && !best.recommendRewind) {
-      applySharedMove(best.from, best.to)
+      applySharedMove(best.from, best.to, best.promotion)
       return
     }
     const legal = chess.moves({ verbose: true })
@@ -636,13 +698,21 @@ export function CoopArenaView({
 
   const handlePingForPartner = () => {
     if (isSilentHard || isBoardHalted) return
-    const evalChess = new Chess(fen)
+    const evalChess = buildCoopChess(sanHistory, fen)
     const evalSans = [...sanHistory]
     if (evalChess.turn() === mySide) {
       const myHint = getNextGuidedHint(evalChess, puzzle, evalSans)
       if (myHint && !myHint.recommendRewind) {
-        const moved = evalChess.move({ from: myHint.from, to: myHint.to })
-        if (moved) evalSans.push(moved.san)
+        try {
+          const moved = evalChess.move({
+            from: myHint.from,
+            to: myHint.to,
+            promotion: myHint.promotion,
+          })
+          if (moved) evalSans.push(moved.san)
+        } catch {
+          // ignore invalid simulated hint move
+        }
       }
     }
     const partnerHint = getNextGuidedHint(evalChess, puzzle, evalSans)
@@ -656,6 +726,7 @@ export function CoopArenaView({
         message: `Mentor suggests ${partnerLabel} move ${partnerHint.from} → ${partnerHint.to}!`,
         timestamp: Date.now(),
       }
+      mentorPingRef.current = ping
       setMentorPing(ping)
       if (activePartnerId === 'sam') {
         setPartnerExpression('impressed')
@@ -691,6 +762,43 @@ export function CoopArenaView({
     }
   }
 
+  const handleNewCoopBlueprint = async () => {
+    clearConfetti()
+    soundEffects.playUiClick()
+    const nextIdx = seedIndex + 1
+    setSeedIndex(nextIdx)
+    setSelectedPiece(null)
+    if (partnerMode === 'room' && roomState) {
+      const startFen = new Chess().fen()
+      const nextSeed = `coop-${nextIdx}-${Date.now()}`
+      solvedRef.current = false
+      deadEndRef.current = null
+      mentorPingRef.current = null
+      setFen(startFen)
+      setFenHistory([startFen])
+      setSanHistory([])
+      setLastMove(null)
+      setMentorPing(null)
+      setSolved(false)
+      setDeadEndReason(null)
+      setNudge(null)
+      setSynergyCombo(0)
+      setPeakSynergy(0)
+      movesSinceLockRef.current = 0
+      const updated = await updateMultiplayerRoom(roomState.roomCode, (prev) => ({
+        ...prev,
+        seed: nextSeed,
+        sharedFen: startFen,
+        sharedSanHistory: [],
+        mentorPing: null,
+        updatedAt: Date.now(),
+      }))
+      if (updated) {
+        setRoomState(updated)
+      }
+    }
+  }
+
   const handleCreateCoopRoom = async () => {
     soundEffects.playUiClick()
     const startFen = new Chess().fen()
@@ -718,12 +826,16 @@ export function CoopArenaView({
         },
       },
     })
+    solvedRef.current = false
+    deadEndRef.current = null
+    mentorPingRef.current = null
     setPartnerMode('room')
     setMyRoomSide('w')
     setRoomState(created)
     setFen(startFen)
     setFenHistory([startFen])
     setSanHistory([])
+    setSelectedPiece(null)
     setSolved(false)
     setDeadEndReason(null)
     setLastMove(null)
@@ -745,6 +857,9 @@ export function CoopArenaView({
       return
     }
     soundEffects.playUiClick()
+    solvedRef.current = false
+    deadEndRef.current = null
+    mentorPingRef.current = joined.mentorPing ?? null
     setPartnerMode('room')
     setMyRoomSide('b')
     setRoomState(joined)
@@ -752,6 +867,7 @@ export function CoopArenaView({
     setFen(startFen)
     setFenHistory([startFen])
     setSanHistory(joined.sharedSanHistory ?? [])
+    setSelectedPiece(null)
     setSolved(false)
     setDeadEndReason(null)
     setLastMove(null)
@@ -842,10 +958,7 @@ export function CoopArenaView({
 
             <button
               type="button"
-              onClick={() => {
-                soundEffects.playUiClick()
-                setSeedIndex((s) => s + 1)
-              }}
+              onClick={() => void handleNewCoopBlueprint()}
               className="chess-btn-primary inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] rounded-lg text-xs cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" /> New Co-op
@@ -869,8 +982,8 @@ export function CoopArenaView({
                   : 'bg-[#21201d] border-[#3d3b38] text-stone-300'
               }`}
             >
-              <CharacterPortrait characterId="gm-aria" size="sm" className="w-6 h-6" />
-              <span>You + {gmAria.name} · {gmAria.title}</span>
+              <CharacterPortrait characterId="gm-mark" size="sm" className="w-6 h-6" />
+              <span>You + {gmMark.name} · {gmMark.title}</span>
             </button>
             <button
               type="button"
@@ -1014,10 +1127,7 @@ export function CoopArenaView({
           </div>
           <button
             type="button"
-            onClick={() => {
-              soundEffects.playUiClick()
-              setSeedIndex((s) => s + 1)
-            }}
+            onClick={() => void handleNewCoopBlueprint()}
             className="chess-btn-primary px-4 min-h-[40px] rounded-lg text-xs cursor-pointer"
           >
             Next Co-op Blueprint

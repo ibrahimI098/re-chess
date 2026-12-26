@@ -285,6 +285,29 @@ export interface ChessBoardViewProps {
 }
 
 export function ChessBoardView(props: ChessBoardViewProps) {
+  const { viewMode = '2d', flatIn3D = false, sizeClass = 'w-full max-w-[460px]' } = props
+
+  if (viewMode === '3d' && !flatIn3D) {
+    return (
+      <Board3DErrorBoundary
+        fallback={
+          <div className={`space-y-1.5 ${sizeClass}`}>
+            <div className="text-[11px] font-semibold text-amber-300 bg-amber-500/15 border border-amber-400/35 rounded-lg px-2.5 py-1 text-center">
+              3D view unavailable on this device — showing 2D board
+            </div>
+            <ChessBoardView2D {...props} viewMode="2d" sizeClass="w-full" />
+          </div>
+        }
+      >
+        <ChessBoard3D {...props} />
+      </Board3DErrorBoundary>
+    )
+  }
+
+  return <ChessBoardView2D {...props} />
+}
+
+function ChessBoardView2D(props: ChessBoardViewProps) {
   const {
     chess,
     interactive = true,
@@ -294,8 +317,6 @@ export function ChessBoardView(props: ChessBoardViewProps) {
     blackSkinId,
     boardThemeId = 'emerald-club',
     vfxId = 'emerald-snap',
-    viewMode = '2d',
-    flatIn3D = false,
     showGhostOverlay = false,
     targetMode = 'spotlight',
     targetSpecs = [],
@@ -341,9 +362,11 @@ export function ChessBoardView(props: ChessBoardViewProps) {
   const dragGhostRef = useRef<HTMLDivElement | null>(null)
   const dragRef = useRef<ActivePointerDrag | null>(null)
   const dragPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
-  const suppressNextClickRef = useRef(false)
+  const suppressClickUntilRef = useRef(0)
   const selectedOnPointerDownRef = useRef(false)
   const lastDragDropMoveRef = useRef<{ from: Square; to: Square } | null>(null)
+  const commitMoveDirectRef = useRef(commitMoveDirect)
+  commitMoveDirectRef.current = commitMoveDirect
   const [draggingPiece, setDraggingPiece] = useState<DraggingPieceVisual | null>(null)
   const [dragHoverSq, setDragHoverSq] = useState<Square | null>(null)
 
@@ -377,13 +400,26 @@ export function ChessBoardView(props: ChessBoardViewProps) {
     setTacticalArrows((prev) => (prev.length === 0 ? prev : []))
   }, [])
 
+  const cancelActiveDrag = useCallback(() => {
+    dragRef.current = null
+    rightDragRef.current = null
+    selectedOnPointerDownRef.current = false
+    setDraggingPiece(null)
+    setDragHoverSq(null)
+  }, [])
+
   // Clear tactical annotations & active drag whenever FEN changes
   useEffect(() => {
     clearAnnotations()
-    dragRef.current = null
-    setDraggingPiece(null)
-    setDragHoverSq(null)
-  }, [fen, clearAnnotations])
+    cancelActiveDrag()
+  }, [fen, clearAnnotations, cancelActiveDrag])
+
+  // Cancel any in-flight drag or right-click drag if board locks (interactive -> false)
+  useEffect(() => {
+    if (!interactive) {
+      cancelActiveDrag()
+    }
+  }, [interactive, cancelActiveDrag])
 
   // Cleanup badge timers on unmount
   useEffect(() => {
@@ -494,7 +530,7 @@ export function ChessBoardView(props: ChessBoardViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matchedSquaresKey, fen, flowStreak])
 
-  // Global pointer tracking while dragging a piece
+  // Global pointer tracking while dragging a piece (stable deps: zero 4Hz listener thrashing)
   useEffect(() => {
     const updateGhostPosition = (
       clientX: number,
@@ -555,12 +591,23 @@ export function ChessBoardView(props: ChessBoardViewProps) {
     }
 
     const finishDrag = (e: PointerEvent, cancelled: boolean) => {
+      if (e.button === 2 || cancelled) {
+        rightDragRef.current = null
+      }
       const active = dragRef.current
-      if (!active || e.pointerId !== active.pointerId) return
+      if (!active) {
+        if (selectedOnPointerDownRef.current) {
+          setTimeout(() => {
+            selectedOnPointerDownRef.current = false
+          }, 0)
+        }
+        return
+      }
+      if (e.pointerId !== active.pointerId) return
       dragRef.current = null
 
       if (active.isDragging) {
-        suppressNextClickRef.current = true
+        suppressClickUntilRef.current = performance.now() + 300
         selectedOnPointerDownRef.current = false
         setDraggingPiece(null)
         setDragHoverSq(null)
@@ -572,17 +619,12 @@ export function ChessBoardView(props: ChessBoardViewProps) {
           const dropSq = pointToSquare(e.clientX, effectiveY, rect, orientation)
           if (dropSq && dropSq !== active.fromSq) {
             lastDragDropMoveRef.current = { from: active.fromSq, to: dropSq }
-            const committed = commitMoveDirect(active.fromSq, dropSq)
+            const committed = commitMoveDirectRef.current(active.fromSq, dropSq)
             if (!committed) {
               lastDragDropMoveRef.current = null
             }
           }
         }
-
-        // Clear click suppression on next tick in case pointerup occurred off-button
-        setTimeout(() => {
-          suppressNextClickRef.current = false
-        }, 0)
       } else {
         // Not a drag — allow normal click flow, but clean up any stale flag next tick
         setTimeout(() => {
@@ -593,16 +635,24 @@ export function ChessBoardView(props: ChessBoardViewProps) {
 
     const handleWindowPointerUp = (e: PointerEvent) => finishDrag(e, false)
     const handleWindowPointerCancel = (e: PointerEvent) => finishDrag(e, true)
+    const handleWindowBlur = () => cancelActiveDrag()
+    const handleVisibilityChange = () => {
+      if (document.hidden) cancelActiveDrag()
+    }
 
     window.addEventListener('pointermove', handleWindowPointerMove)
     window.addEventListener('pointerup', handleWindowPointerUp)
     window.addEventListener('pointercancel', handleWindowPointerCancel)
+    window.addEventListener('blur', handleWindowBlur)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => {
       window.removeEventListener('pointermove', handleWindowPointerMove)
       window.removeEventListener('pointerup', handleWindowPointerUp)
       window.removeEventListener('pointercancel', handleWindowPointerCancel)
+      window.removeEventListener('blur', handleWindowBlur)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [orientation, commitMoveDirect])
+  }, [orientation, cancelActiveDrag])
 
   const handleCancelPromotion = () => {
     setDismissedPromotion(pendingPromotion)
@@ -619,23 +669,6 @@ export function ChessBoardView(props: ChessBoardViewProps) {
     pendingPromotion && pendingPromotion !== dismissedPromotion
       ? pendingPromotion
       : null
-
-  if (viewMode === '3d' && !flatIn3D) {
-    return (
-      <Board3DErrorBoundary
-        fallback={
-          <div className={`space-y-1.5 ${sizeClass}`}>
-            <div className="text-[11px] font-semibold text-amber-300 bg-amber-500/15 border border-amber-400/35 rounded-lg px-2.5 py-1 text-center">
-              3D view unavailable on this device — showing 2D board
-            </div>
-            <ChessBoardView {...props} viewMode="2d" sizeClass="w-full" />
-          </div>
-        }
-      >
-        <ChessBoard3D {...props} />
-      </Board3DErrorBoundary>
-    )
-  }
 
   const resolvedWhiteSkin = whiteSkinId ?? skinId
   const resolvedBlackSkin = blackSkinId ?? skinId
@@ -691,6 +724,9 @@ export function ChessBoardView(props: ChessBoardViewProps) {
     }
 
     if (e.button !== 0) return
+
+    // Ignore secondary touches while a primary pointer drag is active
+    if (dragRef.current) return
 
     // Left-click clears any tactical highlights/arrows
     clearAnnotations()
@@ -771,8 +807,8 @@ export function ChessBoardView(props: ChessBoardViewProps) {
   }
 
   const handleSquareButtonClick = (sq: Square) => {
-    if (suppressNextClickRef.current) {
-      suppressNextClickRef.current = false
+    if (performance.now() < suppressClickUntilRef.current) {
+      suppressClickUntilRef.current = 0
       return
     }
     if (selectedOnPointerDownRef.current) {

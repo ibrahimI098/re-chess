@@ -1,6 +1,6 @@
 import { Chess } from 'chess.js'
 import { Award, CheckCircle2, GraduationCap, Sparkles } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { CharacterPortrait } from '../components/CharacterPortrait'
 import { DualBoardArena } from '../components/DualBoardArena'
 import { getCharacter, pickCharacterLine } from '../data/characters'
@@ -184,7 +184,7 @@ export function buildAcademyPuzzle(lesson: AcademyLessonSpec): BlueprintPuzzle {
   return {
     id: lesson.id,
     title: `Lesson ${lesson.number}: ${lesson.title}`,
-    subtitle: `${lesson.concept} — Guided interactive practice with Coach Clara`,
+    subtitle: `${lesson.concept} — Guided interactive practice with Coach Daniel`,
     seed: lesson.id,
     targetFen: c.fen(),
     targetMode: lesson.targetMode,
@@ -206,7 +206,11 @@ interface AcademyViewProps {
   ghostOverlayDefault: boolean
   onToggleGhostDefault: (val: boolean) => void
   completedAcademyIds: string[]
-  onLessonSolved: (lessonId: string, reward: number) => void
+  onLessonSolved: (
+    lessonId: string,
+    reward: number,
+    meta?: { stars?: number; rewinds?: number }
+  ) => void
   onOpenStory?: () => void
   playerDisplayName?: string
   architectTitle?: string
@@ -239,25 +243,33 @@ export function AcademyView({
   const [justSolvedId, setJustSolvedId] = useState<string | null>(null)
   const [newPbKey, setNewPbKey] = useState<string | null>(null)
 
-  const coachClara = getCharacter('coach-clara')
+  const coachDaniel = getCharacter('coach-daniel')
   const activeLesson = ACADEMY_LESSONS[activeIdx]
   const puzzle = useMemo(() => buildAcademyPuzzle(activeLesson), [activeLesson])
   const alreadyCompleted = completedAcademyIds.includes(activeLesson.id)
+  const [wasCompletedBeforeSolve, setWasCompletedBeforeSolve] = useState<boolean>(
+    () => completedAcademyIds.includes(ACADEMY_LESSONS[activeIdx]?.id ?? '')
+  )
+
+  useEffect(() => {
+    setWasCompletedBeforeSolve(completedAcademyIds.includes(activeLesson.id))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeLesson.id])
   const solvedNow = justSolvedId === activeLesson.id
   const graduatedAll = completedAcademyIds.length >= ACADEMY_LESSONS.length
 
-  const claraExpression =
+  const danielExpression =
     solvedNow || graduatedAll
       ? 'cheering'
       : alreadyCompleted || completedAcademyIds.length >= 4
         ? 'impressed'
         : 'neutral'
 
-  const claraLine = solvedNow
-    ? pickCharacterLine(coachClara, 'onVictory', activeLesson.id)
+  const danielLine = solvedNow
+    ? pickCharacterLine(coachDaniel, 'onVictory', activeLesson.id)
     : alreadyCompleted
-      ? pickCharacterLine(coachClara, 'onFlowStreak', `${activeLesson.id}-done`)
-      : pickCharacterLine(coachClara, 'onEncouragement', activeLesson.id)
+      ? pickCharacterLine(coachDaniel, 'onFlowStreak', `${activeLesson.id}-done`)
+      : pickCharacterLine(coachDaniel, 'onEncouragement', activeLesson.id)
 
   return (
     <div className="space-y-2.5">
@@ -277,30 +289,30 @@ export function AcademyView({
           </div>
         </div>
 
-        {/* Warm Coach Clara Teacher Strip */}
+        {/* Warm Coach Daniel Teacher Strip */}
         <div
-          data-testid="academy-coach-clara"
+          data-testid="academy-coach-daniel"
           className="rounded-xl px-3 py-2.5 bg-[#21201d] border border-[#3d3b38] flex items-center gap-3"
         >
           <CharacterPortrait
-            characterId="coach-clara"
-            expression={claraExpression}
+            characterId="coach-daniel"
+            expression={danielExpression}
             size="md"
           />
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-extrabold text-white">
-                {coachClara.name}
+                {coachDaniel.name}
               </span>
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#81b64c]/15 text-[#a3d160] border border-[#81b64c]/35">
-                {coachClara.title}
+                {coachDaniel.title}
               </span>
               <span className="text-[11px] text-stone-400">
                 Lesson #{activeLesson.number}: {activeLesson.title}
               </span>
             </div>
             <p className="text-xs text-stone-200 leading-snug italic">
-              “{claraLine}”
+              “{danielLine}”
             </p>
           </div>
         </div>
@@ -342,7 +354,7 @@ export function AcademyView({
         >
           <div className="flex items-center gap-3 min-w-0">
             <CharacterPortrait
-              characterId="coach-clara"
+              characterId="coach-daniel"
               expression="cheering"
               size="md"
             />
@@ -358,7 +370,7 @@ export function AcademyView({
                 </span>
               </div>
               <p className="text-xs text-stone-200 leading-snug">
-                <strong className="text-white">Academy Graduate!</strong> You mastered all 8 foundational lessons (+120 Mentor Karma earned). Coach Clara says you&apos;re ready for the 240-stage Story Campaign!
+                <strong className="text-white">Academy Graduate!</strong> You mastered all 8 foundational lessons (+120 Mentor Karma earned). Coach Daniel says you&apos;re ready for the 240-stage Story Campaign!
               </p>
             </div>
           </div>
@@ -383,14 +395,20 @@ export function AcademyView({
         onChangeViewMode={onChangeViewMode}
         ghostOverlayDefault={ghostOverlayDefault}
         onToggleGhostDefault={onToggleGhostDefault}
-        coinReward={alreadyCompleted ? 0 : activeLesson.reward}
+        coinReward={wasCompletedBeforeSolve ? 0 : activeLesson.reward}
         modeLabel="Guided Academy"
         playerDisplayName={playerDisplayName}
         architectTitle={architectTitle}
         isNewPersonalBest={newPbKey === activeLesson.id}
         onFlowStreak={onFlowStreak}
-        extraSolveBadge={alreadyCompleted ? 'Lesson Mastered ✓' : '+15 Mentor Karma!'}
+        extraSolveBadge={wasCompletedBeforeSolve ? 'Lesson Mastered ✓' : '+15 Mentor Karma!'}
         initialCoachingBanner={activeLesson.coachIntro}
+        onStateChange={(_, san) => {
+          if (san.length === 0) {
+            setJustSolvedId(null)
+            setWasCompletedBeforeSolve(alreadyCompleted)
+          }
+        }}
         onSolved={(stats) => {
           setJustSolvedId(activeLesson.id)
           const isPb =
@@ -400,7 +418,10 @@ export function AcademyView({
               stats.elapsedMs
             ) ?? false
           setNewPbKey(isPb ? activeLesson.id : null)
-          onLessonSolved(activeLesson.id, activeLesson.reward)
+          onLessonSolved(activeLesson.id, activeLesson.reward, {
+            stars: stats.stars,
+            rewinds: stats.rewinds,
+          })
         }}
         showPlayNextButton={activeIdx < ACADEMY_LESSONS.length - 1}
         onPlayNext={() => {

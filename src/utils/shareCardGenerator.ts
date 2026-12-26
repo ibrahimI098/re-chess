@@ -166,7 +166,8 @@ function buildSpoilerFreeEmojiGrid(
 export function buildWordleShareText(params: ShareCardParams): string {
   const modeLabel = formatModeLabel(params)
   const displayTitle = formatDisplayTitle(params)
-  const stars = params.stars ?? computeShareStars(params.moves, params.parMoves)
+  const rawStars = params.stars ?? computeShareStars(params.moves, params.parMoves)
+  const stars = Math.max(0, Math.min(3, Number.isFinite(rawStars) ? Math.round(rawStars) : 1))
   const starGlyphs = '★'.repeat(stars) + '☆'.repeat(3 - stars)
   const ecoSuffix = params.eco ? ` (${params.eco})` : ''
   const badgeSuffix = params.badgeText ? ` · ${params.badgeText}` : ''
@@ -228,13 +229,13 @@ function truncateText(
   text: string,
   maxWidth: number
 ): string {
-  if (typeof ctx.measureText !== 'function') return text
+  if (typeof ctx.measureText !== 'function' || maxWidth <= 0) return text
   if (ctx.measureText(text).width <= maxWidth) return text
-  let trimmed = text
-  while (trimmed.length > 3 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
-    trimmed = trimmed.slice(0, -1)
+  const chars = Array.from(text)
+  while (chars.length > 1 && ctx.measureText(`${chars.join('')}…`).width > maxWidth) {
+    chars.pop()
   }
-  return `${trimmed}…`
+  return `${chars.join('')}…`
 }
 
 function getBoardPiecesMap(
@@ -375,21 +376,15 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
     ctx.textAlign = 'center'
     ctx.fillText('\u265E', 75, 75)
 
-    ctx.textAlign = 'left'
-    ctx.font = '800 28px Inter, system-ui, -apple-system, sans-serif'
-    ctx.fillStyle = '#f5f5f4'
-    ctx.fillText('Re:Chess', 110, 66)
-
-    ctx.font = '700 13px Inter, system-ui, -apple-system, sans-serif'
-    ctx.fillStyle = '#6ee7b7'
-    ctx.fillText(modeLabel, 110, 90)
-
-    // Right badge: Streak or badgeText
+    // Right badge: Streak or badgeText (compute first so modeLabel never collides)
+    let rightPillLeft = CARD_WIDTH - 52
     if (typeof params.streak === 'number' && params.streak > 0) {
-      const streakLabel = `🔥 ${params.streak}d Streak`
+      const rawStreakLabel = `🔥 ${params.streak}d Streak`
       ctx.font = '800 16px Inter, system-ui, -apple-system, sans-serif'
-      const pillW = Math.max(134, (ctx.measureText?.(streakLabel).width ?? 100) + 34)
+      const safeStreakLabel = truncateText(ctx, rawStreakLabel, 196)
+      const pillW = Math.min(230, Math.max(134, (ctx.measureText?.(safeStreakLabel).width ?? 100) + 34))
       const pillX = CARD_WIDTH - 52 - pillW
+      rightPillLeft = pillX
       drawRoundedRect(ctx, pillX, 54, pillW, 38, 19)
       ctx.fillStyle = 'rgba(245, 158, 11, 0.16)'
       ctx.fill()
@@ -398,11 +393,13 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
       ctx.stroke()
       ctx.fillStyle = '#fcd34d'
       ctx.textAlign = 'center'
-      ctx.fillText(streakLabel, pillX + pillW / 2, 74)
+      ctx.fillText(safeStreakLabel, pillX + pillW / 2, 74)
     } else if (params.badgeText) {
       ctx.font = '700 14px Inter, system-ui, -apple-system, sans-serif'
-      const pillW = Math.max(118, (ctx.measureText?.(params.badgeText).width ?? 90) + 30)
+      const safeBadgeText = truncateText(ctx, params.badgeText, 232)
+      const pillW = Math.min(262, Math.max(118, (ctx.measureText?.(safeBadgeText).width ?? 90) + 30))
       const pillX = CARD_WIDTH - 52 - pillW
+      rightPillLeft = pillX
       drawRoundedRect(ctx, pillX, 55, pillW, 36, 18)
       ctx.fillStyle = 'rgba(52, 211, 153, 0.14)'
       ctx.fill()
@@ -411,8 +408,18 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
       ctx.stroke()
       ctx.fillStyle = '#a7f3d0'
       ctx.textAlign = 'center'
-      ctx.fillText(params.badgeText, pillX + pillW / 2, 74)
+      ctx.fillText(safeBadgeText, pillX + pillW / 2, 74)
     }
+
+    ctx.textAlign = 'left'
+    ctx.font = '800 28px Inter, system-ui, -apple-system, sans-serif'
+    ctx.fillStyle = '#f5f5f4'
+    ctx.fillText('Re:Chess', 110, 66)
+
+    ctx.font = '700 13px Inter, system-ui, -apple-system, sans-serif'
+    ctx.fillStyle = '#6ee7b7'
+    const modeMaxW = Math.max(140, rightPillLeft - 110 - 16)
+    ctx.fillText(truncateText(ctx, modeLabel, modeMaxW), 110, 90)
 
     // 3. Opening Name + ECO Header
     ctx.textAlign = 'center'
@@ -596,22 +603,24 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
     ctx.strokeStyle = 'rgba(52, 211, 153, 0.52)'
     ctx.stroke()
 
+    // Delta chip on right inside pill
+    const badgeColor = delta <= 0 ? '#10b981' : delta <= 3 ? '#f59e0b' : '#f43f5e'
+    const badgeW = 136
+    const badgeX = statsX + statsW - badgeW - 10
+    const mainStatMaxW = Math.max(120, badgeX - (statsX + 26) - 12)
+
     ctx.textAlign = 'left'
     ctx.font = '800 20px "JetBrains Mono", ui-monospace, monospace'
     ctx.fillStyle = '#f0fdf4'
-    ctx.fillText(mainStatText, statsX + 26, pillY + pillH / 2 + 1)
+    ctx.fillText(truncateText(ctx, mainStatText, mainStatMaxW), statsX + 26, pillY + pillH / 2 + 1)
 
-    // Delta chip on right inside pill
-    const badgeColor = delta <= 0 ? '#10b981' : delta <= 3 ? '#f59e0b' : '#f43f5e'
-    const badgeW = 132
-    const badgeX = statsX + statsW - badgeW - 10
     drawRoundedRect(ctx, badgeX, pillY + 10, badgeW, 34, 17)
     ctx.fillStyle = badgeColor
     ctx.fill()
     ctx.textAlign = 'center'
     ctx.font = '800 13px Inter, system-ui, sans-serif'
     ctx.fillStyle = '#07140e'
-    ctx.fillText(deltaText, badgeX + badgeW / 2, pillY + pillH / 2 + 1)
+    ctx.fillText(truncateText(ctx, deltaText, badgeW - 14), badgeX + badgeW / 2, pillY + pillH / 2 + 1)
 
     // 7. Footer Watermark
     ctx.beginPath()
@@ -633,7 +642,7 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
     ctx.textAlign = 'right'
     ctx.font = '600 13px "JetBrains Mono", ui-monospace, monospace'
     ctx.fillStyle = '#78716c'
-    ctx.fillText(formatCompactHostUrl(url), CARD_WIDTH - 52, 848)
+    ctx.fillText(truncateText(ctx, formatCompactHostUrl(url), 270), CARD_WIDTH - 52, 848)
 
     // Convert canvas to PNG Blob
     return await new Promise<Blob | null>((resolve) => {

@@ -1,5 +1,5 @@
 import { Award, Calendar, Crown, RefreshCw, Sparkles, Trophy, Users } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import {
   getDailyStandings,
@@ -48,33 +48,43 @@ export function LeaderboardsView({
   const [entries, setEntries] = useState<LeaderboardEntry[]>([])
   const [source, setSource] = useState<'firebase' | 'sandbox'>('sandbox')
   const [loading, setLoading] = useState(false)
+  const requestIdRef = useRef(0)
 
-  const todayStr = getTodayKeyPrefix()
   const dailyPar = dailyTier === 'easy' ? 4 : dailyTier === 'standard' ? 6 : 10
 
   const refresh = useCallback(async () => {
+    const reqId = ++requestIdRef.current
+    const todayStr = getTodayKeyPrefix()
     setLoading(true)
     try {
       if (subTab === 'elo') {
         const res = await getGlobalEloStandings(profile)
+        if (requestIdRef.current !== reqId) return
         setEntries(res.entries)
         setSource(res.source)
       } else if (subTab === 'daily') {
         const res = await getDailyStandings(`${todayStr}-${dailyTier}`, dailyPar, profile)
+        if (requestIdRef.current !== reqId) return
         setEntries(res.entries)
         setSource(res.source)
       } else {
         const res = await getMentorKarmaStandings(profile)
+        if (requestIdRef.current !== reqId) return
         setEntries(res.entries)
         setSource(res.source)
       }
     } finally {
-      setLoading(false)
+      if (requestIdRef.current === reqId) {
+        setLoading(false)
+      }
     }
-  }, [subTab, dailyTier, dailyPar, todayStr, profile])
+  }, [subTab, dailyTier, dailyPar, profile])
 
   useEffect(() => {
     void refresh()
+    return () => {
+      requestIdRef.current += 1
+    }
   }, [refresh])
 
   const nextRivalNudge = useMemo(() => {

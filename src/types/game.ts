@@ -328,6 +328,9 @@ export interface GhostChallengePayload {
   ghostMoves: TimedMove[]
   parMoves: number
   title?: string
+  difficulty?: DifficultyTier
+  forgiving?: boolean
+  solutionSan?: string[]
 }
 
 export type AppTab =

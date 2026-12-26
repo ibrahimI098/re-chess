@@ -41,11 +41,32 @@ function simpleHash(pw: string): string {
   return (h >>> 0).toString(16)
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val)
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T
+  }
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v)
+      }
+    }
+    return out as T
+  }
+  return value
+}
+
 function loadLocalAccounts(): Record<string, StoredLocalAccount> {
   try {
     const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY)
     if (!raw) return {}
-    return JSON.parse(raw) as Record<string, StoredLocalAccount>
+    const parsed = JSON.parse(raw) as unknown
+    return isPlainObject(parsed) ? (parsed as Record<string, StoredLocalAccount>) : {}
   } catch {
     return {}
   }
@@ -63,7 +84,8 @@ function loadLocalDailyMap(): Record<string, LeaderboardEntry[]> {
   try {
     const raw = localStorage.getItem(LOCAL_DAILY_KEY)
     if (!raw) return {}
-    return JSON.parse(raw) as Record<string, LeaderboardEntry[]>
+    const parsed = JSON.parse(raw) as unknown
+    return isPlainObject(parsed) ? (parsed as Record<string, LeaderboardEntry[]>) : {}
   } catch {
     return {}
   }
@@ -81,7 +103,8 @@ function loadLocalClaims(): Record<string, ChessAccountClaim> {
   try {
     const raw = localStorage.getItem(LOCAL_CLAIMS_KEY)
     if (!raw) return {}
-    return JSON.parse(raw) as Record<string, ChessAccountClaim>
+    const parsed = JSON.parse(raw) as unknown
+    return isPlainObject(parsed) ? (parsed as Record<string, ChessAccountClaim>) : {}
   } catch {
     return {}
   }
@@ -115,9 +138,7 @@ export async function getChessAccountClaim(
   if (services.mode === 'firebase-cloud' && services.db) {
     try {
       const snap = await getDoc(doc(services.db, 'claimed_chess_accounts', claimKey))
-      if (snap.exists()) {
-        return snap.data() as ChessAccountClaim
-      }
+      return snap.exists() ? (snap.data() as ChessAccountClaim) : null
     } catch {
       // Fallback to local sandbox if Firestore rules disallow or network offline
     }
@@ -155,9 +176,14 @@ export async function claimVerifiedChessAccount(
   )
 
   const services = getFirebaseServices()
+  const cleanClaim = stripUndefinedDeep(claim)
+  if (services.mode === 'firebase-cloud' && services.db) {
+    await setDoc(doc(services.db, 'claimed_chess_accounts', cleanClaim.claimKey), cleanClaim)
+  }
+
   const claims = loadLocalClaims()
   for (const [k, existing] of Object.entries(claims)) {
-    if (existing.ownerUid === claim.ownerUid && k !== claim.claimKey) {
+    if (existing.ownerUid === cleanClaim.ownerUid && k !== cleanClaim.claimKey) {
       delete claims[k]
       if (services.mode === 'firebase-cloud' && services.db) {
         try {
@@ -169,12 +195,8 @@ export async function claimVerifiedChessAccount(
     }
   }
 
-  claims[claim.claimKey] = claim
+  claims[cleanClaim.claimKey] = cleanClaim
   saveLocalClaims(claims)
-
-  if (services.mode === 'firebase-cloud' && services.db) {
-    await setDoc(doc(services.db, 'claimed_chess_accounts', claim.claimKey), claim)
-  }
 }
 
 /**
@@ -190,14 +212,14 @@ export async function releaseVerifiedChessAccount(
     throw new Error('Only the verified owner can unlink this account.')
   }
   const claimKey = normalizeChessClaimKey(platform, username)
-  const claims = loadLocalClaims()
-  delete claims[claimKey]
-  saveLocalClaims(claims)
-
   const services = getFirebaseServices()
   if (services.mode === 'firebase-cloud' && services.db) {
     await deleteDoc(doc(services.db, 'claimed_chess_accounts', claimKey))
   }
+
+  const claims = loadLocalClaims()
+  delete claims[claimKey]
+  saveLocalClaims(claims)
 }
 
 /**
@@ -215,11 +237,11 @@ export async function migrateClaimsToNewUid(
 
   for (const [key, claim] of Object.entries(claims)) {
     if (claim.ownerUid === oldUid) {
-      const updated: ChessAccountClaim = {
+      const updated: ChessAccountClaim = stripUndefinedDeep({
         ...claim,
         ownerUid: newUid,
         ownerDisplayName: newDisplayName,
-      }
+      })
       claims[key] = updated
       changed = true
       if (services.mode === 'firebase-cloud' && services.db) {
@@ -253,8 +275,8 @@ async function applyUidMigration(
 
 const SEEDED_GLOBAL_PLAYERS: LeaderboardEntry[] = [
   {
-    uid: 'seed-gm-aria',
-    displayName: 'Aria_Architect',
+    uid: 'seed-gm-mark',
+    displayName: 'GM_Mark',
     elo: 2180,
     eloSource: 'chess.com',
     puzzlesSolved: 184,
@@ -531,8 +553,9 @@ export async function syncProfileToBackend(profile: PlayerProfile): Promise<void
   const services = getFirebaseServices()
   if (services.mode === 'firebase-cloud' && services.db) {
     try {
-      await setDoc(doc(services.db, 'users', profile.uid), profile, { merge: true })
-      const lbEntry: LeaderboardEntry = {
+      const cleanProfile = stripUndefinedDeep(profile)
+      await setDoc(doc(services.db, 'users', profile.uid), cleanProfile, { merge: true })
+      const lbEntry: LeaderboardEntry = stripUndefinedDeep({
         uid: profile.uid,
         displayName: profile.displayName,
         elo: profile.competitiveElo,
@@ -540,7 +563,7 @@ export async function syncProfileToBackend(profile: PlayerProfile): Promise<void
         puzzlesSolved: profile.puzzlesSolved,
         sabotageWins: profile.sabotageWins,
         mentorKarma: profile.mentorKarma,
-      }
+      })
       await setDoc(doc(services.db, 'leaderboard_elo', profile.uid), lbEntry, {
         merge: true,
       })
@@ -550,13 +573,33 @@ export async function syncProfileToBackend(profile: PlayerProfile): Promise<void
   }
 }
 
+function isBetterDailyScore(
+  candidateMoves: number,
+  candidateMs: number,
+  existing?: Pick<LeaderboardEntry, 'moves' | 'elapsedMs'>
+): boolean {
+  if (!existing || typeof existing.moves !== 'number' || !Number.isFinite(existing.moves)) {
+    return true
+  }
+  if (candidateMoves < existing.moves) return true
+  if (candidateMoves > existing.moves) return false
+  const prevMs =
+    typeof existing.elapsedMs === 'number' && Number.isFinite(existing.elapsedMs)
+      ? existing.elapsedMs
+      : Number.POSITIVE_INFINITY
+  return candidateMs < prevMs
+}
+
 export async function submitDailyEntryToBackend(
   dailyKey: string,
   profile: PlayerProfile,
   moves: number,
   elapsedMs: number
 ): Promise<void> {
-  const entry: LeaderboardEntry = {
+  const safeMoves = Number.isFinite(moves) && moves > 0 ? Math.round(moves) : 1
+  const safeElapsedMs = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.round(elapsedMs) : 0
+
+  const entry: LeaderboardEntry = stripUndefinedDeep({
     uid: profile.uid,
     displayName: profile.displayName,
     elo: profile.competitiveElo,
@@ -564,24 +607,29 @@ export async function submitDailyEntryToBackend(
     puzzlesSolved: profile.puzzlesSolved,
     sabotageWins: profile.sabotageWins,
     mentorKarma: profile.mentorKarma,
-    moves,
-    elapsedMs,
-  }
+    moves: safeMoves,
+    elapsedMs: safeElapsedMs,
+  })
 
   const map = loadLocalDailyMap()
-  const list = (map[dailyKey] ?? []).filter((x) => x.uid !== profile.uid)
-  list.push(entry)
-  map[dailyKey] = list
-  saveLocalDailyMap(map)
+  const existingList = Array.isArray(map[dailyKey]) ? map[dailyKey] : []
+  const prevLocal = existingList.find((x) => x.uid === profile.uid)
+  if (isBetterDailyScore(safeMoves, safeElapsedMs, prevLocal)) {
+    const list = existingList.filter((x) => x.uid !== profile.uid)
+    list.push(entry)
+    map[dailyKey] = list
+    saveLocalDailyMap(map)
+  }
 
   const services = getFirebaseServices()
   if (services.mode === 'firebase-cloud' && services.db) {
     try {
-      await setDoc(
-        doc(services.db, 'daily_scores', dailyKey, 'entries', profile.uid),
-        entry,
-        { merge: true }
-      )
+      const entryRef = doc(services.db, 'daily_scores', dailyKey, 'entries', profile.uid)
+      const prevSnap = await getDoc(entryRef)
+      const prevRemote = prevSnap.exists() ? (prevSnap.data() as LeaderboardEntry) : undefined
+      if (isBetterDailyScore(safeMoves, safeElapsedMs, prevRemote)) {
+        await setDoc(entryRef, entry, { merge: true })
+      }
     } catch {
       // Ignore network/permission errors
     }
@@ -658,8 +706,8 @@ export async function getDailyStandings(
 ): Promise<{ entries: LeaderboardEntry[]; source: 'firebase' | 'sandbox' }> {
   const seeded: LeaderboardEntry[] = [
     {
-      uid: 'seed-gm-aria',
-      displayName: 'Aria_Architect',
+      uid: 'seed-gm-mark',
+      displayName: 'GM_Mark',
       elo: 2180,
       eloSource: 'chess.com',
       puzzlesSolved: 184,
@@ -720,7 +768,8 @@ export async function getDailyStandings(
     }
   }
 
-  const localEntries = (loadLocalDailyMap()[dailyKey] ?? []).map((e) => ({
+  const rawLocalList = loadLocalDailyMap()[dailyKey]
+  const localEntries = (Array.isArray(rawLocalList) ? rawLocalList : []).map((e) => ({
     ...e,
     isCurrentUser: e.uid === currentProfile.uid,
   }))
@@ -742,6 +791,42 @@ export async function getDailyStandings(
 export async function getMentorKarmaStandings(
   currentProfile: PlayerProfile
 ): Promise<{ entries: LeaderboardEntry[]; source: 'firebase' | 'sandbox' }> {
+  const userRow: LeaderboardEntry = {
+    uid: currentProfile.uid,
+    displayName: currentProfile.displayName,
+    elo: currentProfile.competitiveElo,
+    eloSource: currentProfile.eloSource,
+    puzzlesSolved: currentProfile.puzzlesSolved,
+    sabotageWins: currentProfile.sabotageWins,
+    mentorKarma: currentProfile.mentorKarma,
+    isCurrentUser: true,
+  }
+
+  const services = getFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db) {
+    try {
+      const q = query(
+        collection(services.db, 'leaderboard_elo'),
+        orderBy('mentorKarma', 'desc'),
+        limit(25)
+      )
+      const snap = await getDocs(q)
+      const remote = snap.docs.map((d) => {
+        const data = d.data() as LeaderboardEntry
+        return { ...data, isCurrentUser: data.uid === currentProfile.uid }
+      })
+      const merged = remote.some((r) => r.uid === currentProfile.uid)
+        ? remote
+        : [...remote, userRow]
+      return {
+        entries: merged.sort((a, b) => b.mentorKarma - a.mentorKarma),
+        source: 'firebase',
+      }
+    } catch {
+      // Fall through to sandbox
+    }
+  }
+
   const res = await getGlobalEloStandings(currentProfile)
   return {
     entries: [...res.entries].sort((a, b) => b.mentorKarma - a.mentorKarma),

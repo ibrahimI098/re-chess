@@ -214,6 +214,8 @@ function findTrappedPieceTypes(
     else movesByFrom.set(m.from, [m])
   }
 
+  const work = new Chess(chess.fen())
+
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
       const cell = board[r][c]
@@ -241,21 +243,26 @@ function findTrappedPieceTypes(
           hasSafeEscape = true
           break
         }
-        const destAttackers = countAttackersOnSquare(chess, m.to, opp)
-        if (destAttackers.length === 0) {
-          hasSafeEscape = true
-          break
-        }
-        const cheapestDestAttacker = Math.min(
-          ...destAttackers.map((a) => PIECE_VALUES[a.type])
-        )
-        const destDefenders = countAttackersOnSquare(chess, m.to, turn)
-        if (
-          cheapestDestAttacker >= PIECE_VALUES[cell.type] &&
-          destDefenders.length >= destAttackers.length
-        ) {
-          hasSafeEscape = true
-          break
+        work.move(m)
+        try {
+          const destAttackers = countAttackersOnSquare(work, m.to, opp)
+          if (destAttackers.length === 0) {
+            hasSafeEscape = true
+            break
+          }
+          const cheapestDestAttacker = Math.min(
+            ...destAttackers.map((a) => PIECE_VALUES[a.type])
+          )
+          const destDefenders = countAttackersOnSquare(work, m.to, turn)
+          if (
+            cheapestDestAttacker >= PIECE_VALUES[cell.type] &&
+            destDefenders.length >= destAttackers.length
+          ) {
+            hasSafeEscape = true
+            break
+          }
+        } finally {
+          work.undo()
         }
       }
       if (!hasSafeEscape && (isThreatened || r !== backRank)) {
@@ -657,14 +664,21 @@ export function computePositionHarmony(
     score -= 12
   }
 
-  // 5. Minor piece development bonus
-  const homeSquares: Square[] =
+  // 5. Minor piece development bonus (count surviving Knights/Bishops actively developed off home squares)
+  const homeSquareSet = new Set<Square>(
     color === 'w' ? ['b1', 'c1', 'f1', 'g1'] : ['b8', 'c8', 'f8', 'g8']
+  )
   let developedMinors = 0
-  for (const sq of homeSquares) {
-    const p = chess.get(sq)
-    if (!(p && p.color === color && (p.type === 'n' || p.type === 'b'))) {
-      developedMinors++
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const cell = board[r][c]
+      if (!cell || cell.color !== color || (cell.type !== 'n' && cell.type !== 'b')) {
+        continue
+      }
+      const sq = `${FILES[c]}${8 - r}` as Square
+      if (!homeSquareSet.has(sq)) {
+        developedMinors++
+      }
     }
   }
   score += Math.min(12, developedMinors * 3)

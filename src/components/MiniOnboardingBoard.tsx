@@ -160,7 +160,7 @@ export function MiniOnboardingBoard({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <CharacterPortrait
-            characterId="coach-clara"
+            characterId="coach-daniel"
             expression={solved ? 'cheering' : 'neutral'}
             size="sm"
           />
@@ -393,7 +393,7 @@ export function MiniOnboardingBoard({
               </h2>
 
               <p className="text-sm text-[var(--rc-text-secondary)] leading-relaxed">
-                <strong className="text-[var(--rc-text-primary)]">Coach Clara:</strong> Tap or drag
+                <strong className="text-[var(--rc-text-primary)]">Coach Daniel:</strong> Tap or drag
                 the glowing Knight onto the emerald square — no chess theory required, just follow
                 the soft glow!
               </p>
@@ -433,7 +433,7 @@ export function MiniOnboardingBoard({
               </h2>
 
               <p className="text-sm text-[var(--rc-text-secondary)] leading-relaxed">
-                <strong className="text-[var(--rc-text-primary)]">Coach Clara:</strong> Felt smooth,
+                <strong className="text-[var(--rc-text-primary)]">Coach Daniel:</strong> Felt smooth,
                 right? Match the glowing pattern with real chess moves and you&apos;ll pick up
                 timeless openings naturally — at your own cozy pace.
               </p>

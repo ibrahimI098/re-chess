@@ -8,7 +8,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { CharacterPortrait } from '../components/CharacterPortrait'
 import { DualBoardArena } from '../components/DualBoardArena'
 import { getCharacter, pickCharacterLine } from '../data/characters'
@@ -92,6 +92,14 @@ export function SenseiCoachView({
   const masterKenji = getCharacter('master-kenji')
   const studySeed = `sensei-${studyPlies}-${studyMode}-${seedIndex}`
   const alreadyClaimed = solvedSeeds.includes(studySeed)
+  const [wasClaimedBeforeSolve, setWasClaimedBeforeSolve] = useState<boolean>(
+    () => loadSolvedSenseiSeeds().includes(`sensei-6-spotlight-1`)
+  )
+
+  useEffect(() => {
+    setWasClaimedBeforeSolve(solvedSeeds.includes(studySeed))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [studySeed])
 
   const puzzle = useMemo(
     () =>
@@ -112,7 +120,15 @@ export function SenseiCoachView({
     [liveChess, targetChess, liveSan]
   )
 
-  const harmony = useMemo(() => computePositionHarmony(liveChess), [liveChess])
+  // Score the side that just moved (or side to move at move 0) so blundering a piece lowers YOUR harmony instead of jumping to the opponent's score
+  const harmonyColor = useMemo(
+    () => (liveSan.length === 0 ? liveChess.turn() : liveChess.turn() === 'w' ? 'b' : 'w'),
+    [liveChess, liveSan.length]
+  )
+  const harmony = useMemo(
+    () => computePositionHarmony(liveChess, harmonyColor),
+    [liveChess, harmonyColor]
+  )
 
   const leadDiagnostic = useMemo(() => {
     const priority: Record<SenseiDiagnostic['severity'], number> = {
@@ -412,14 +428,16 @@ export function SenseiCoachView({
         onChangeViewMode={onChangeViewMode}
         ghostOverlayDefault={ghostOverlayDefault}
         onToggleGhostDefault={onToggleGhostDefault}
-        coinReward={alreadyClaimed ? 0 : 90}
+        coinReward={wasClaimedBeforeSolve ? 0 : 90}
         modeLabel="Sensei Coach"
         playerDisplayName={playerDisplayName}
         architectTitle={architectTitle}
         isNewPersonalBest={newPbKey === studySeed}
         onFlowStreak={onFlowStreak}
         extraSolveBadge={
-          alreadyClaimed ? 'Practice Re-solve (Study Already Claimed)' : 'Pure Strategic Harmony!'
+          wasClaimedBeforeSolve
+            ? 'Practice Re-solve (Study Already Claimed)'
+            : 'Pure Strategic Harmony!'
         }
         hideHandHoldingHints={true}
         extraRightPanel={diagnosticPanel}
@@ -427,6 +445,9 @@ export function SenseiCoachView({
         onStateChange={(chess, san) => {
           setLiveChess(chess)
           setLiveSan(san)
+          if (san.length === 0) {
+            setWasClaimedBeforeSolve(alreadyClaimed)
+          }
         }}
         onSolved={(stats) => {
           const isPb =

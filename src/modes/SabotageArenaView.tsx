@@ -164,6 +164,8 @@ export function SabotageArenaView({
   const [rulesDrawerOpen, setRulesDrawerOpen] = useState(false)
   const [usedAssist, setUsedAssist] = useState(false)
 
+  const [baseFen, setBaseFen] = useState<string>(() => new Chess().fen())
+  const [sanHistory, setSanHistory] = useState<string[]>([])
   const [fen, setFen] = useState<string>(() => new Chess().fen())
   const [turnCount, setTurnCount] = useState(0)
   const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null)
@@ -190,8 +192,21 @@ export function SabotageArenaView({
   )
   const [obstructionLogs, setObstructionLogs] = useState<ObstructionLogItem[]>([])
   const [outcome, setOutcome] = useState<SabotageMatchOutcome | null>(null)
+  const settledRef = useRef(false)
   const botTimerRef = useRef<number | null>(null)
   const clashTimerRef = useRef<number | null>(null)
+
+  const buildChessWithHistory = (startFen: string, sans: string[]): Chess => {
+    const c = new Chess(startFen)
+    for (const san of sans) {
+      try {
+        c.move(san)
+      } catch {
+        break
+      }
+    }
+    return c
+  }
 
   const isRankedMatch = opponentType === 'bot' && !usedAssist
 
@@ -214,11 +229,16 @@ export function SabotageArenaView({
     clearConfetti()
     if (botTimerRef.current) window.clearTimeout(botTimerRef.current)
     if (clashTimerRef.current) window.clearTimeout(clashTimerRef.current)
+    settledRef.current = false
     const fresh = generateSymmetricSabotageTargets(`sab-${nextSeed}`, mode)
     const freshChess = new Chess()
-    setFen(freshChess.fen())
+    const freshFen = freshChess.fen()
+    setBaseFen(freshFen)
+    setSanHistory([])
+    setFen(freshFen)
     setTurnCount(0)
     setLastMove(null)
+    setSelectedPiece(null)
     setHintSquares(null)
     setOutcome(null)
     setUsedAssist(false)
@@ -241,7 +261,7 @@ export function SabotageArenaView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seedCounter, targetMode])
 
-  const chess = useMemo(() => new Chess(fen), [fen])
+  const chess = useMemo(() => buildChessWithHistory(baseFen, sanHistory), [baseFen, sanHistory])
 
   const combinedSpecs = useMemo(
     () => [...whiteState.targetSpecs, ...blackState.targetSpecs],
@@ -282,7 +302,10 @@ export function SabotageArenaView({
     overrideTurnCount?: number,
     assistUsedOverride?: boolean
   ) => {
-    const baseChess = overrideChess ? new Chess(overrideChess.fen()) : new Chess(fen)
+    if (!overrideChess && settledRef.current) return
+    const baseChess = overrideChess
+      ? new Chess(overrideChess.fen())
+      : buildChessWithHistory(baseFen, sanHistory)
     let moved = null
     try {
       moved = baseChess.move({ from, to, promotion })
@@ -303,7 +326,13 @@ export function SabotageArenaView({
     if (!wFeas.feasible) {
       const nextRerolls = nextWhite.rerollCount + 1
       const addedPenalty = calculateRerollPenalty(nextRerolls)
-      const rolledSpecs = rerollDynamicTarget(baseChess, 'w', targetMode, nextTurnCount + nextRerolls)
+      const rolledSpecs = rerollDynamicTarget(
+        baseChess,
+        'w',
+        targetMode,
+        nextTurnCount + nextRerolls,
+        nextBlack.targetSpecs.map((s) => s.square)
+      )
       const msg = `White obstructed (${wFeas.reason ?? 'target impossible'})! -${addedPenalty} pts penalty → Pattern #${nextWhite.variationIndex + 1} dealt.`
       nextWhite = {
         ...nextWhite,
@@ -327,7 +356,13 @@ export function SabotageArenaView({
     if (!bFeas.feasible) {
       const nextRerolls = nextBlack.rerollCount + 1
       const addedPenalty = calculateRerollPenalty(nextRerolls)
-      const rolledSpecs = rerollDynamicTarget(baseChess, 'b', targetMode, nextTurnCount + nextRerolls * 7)
+      const rolledSpecs = rerollDynamicTarget(
+        baseChess,
+        'b',
+        targetMode,
+        nextTurnCount + nextRerolls * 7,
+        nextWhite.targetSpecs.map((s) => s.square)
+      )
       const blackLabel = opponentType === 'bot' ? vesper.name : 'Black'
       const msg = `${blackLabel} obstructed (${bFeas.reason ?? 'target impossible'})! -${addedPenalty} pts penalty → Pattern #${nextBlack.variationIndex + 1} dealt.`
       nextBlack = {
@@ -363,6 +398,12 @@ export function SabotageArenaView({
       setWhiteFlowStreak(nextStreak)
     }
 
+    if (overrideChess) {
+      setBaseFen(overrideChess.fen())
+      setSanHistory([moved.san])
+    } else {
+      setSanHistory((prev) => [...prev, moved.san])
+    }
     setFen(baseChess.fen())
     setTurnCount(nextTurnCount)
     setLastMove({ from: moved.from, to: moved.to })
@@ -386,6 +427,7 @@ export function SabotageArenaView({
     })
 
     if (matchRes.ended) {
+      settledRef.current = true
       setOutcome(matchRes)
       const effectiveUsedAssist = assistUsedOverride ?? usedAssist
       const rankedVictoryEligible = opponentType === 'bot' && !effectiveUsedAssist
@@ -515,6 +557,8 @@ export function SabotageArenaView({
     const baseW = recalculateSidePoints(demoChess, createInitialSideState('w', demoWhiteSpecs), targetMode)
     const baseB = recalculateSidePoints(demoChess, createInitialSideState('b', demoBlackSpecs), targetMode)
     setOpponentType('hotseat')
+    settledRef.current = false
+    setSelectedPiece(null)
     setOutcome(null)
     setObstructionLogs([])
     applyMoveAndEvaluate('c7', 'c4', undefined, demoChess, baseW, baseB, 5, true)
@@ -527,6 +571,7 @@ export function SabotageArenaView({
     if (botTimerRef.current) window.clearTimeout(botTimerRef.current)
     soundEffects.playUiClick()
     setUsedAssist(true)
+    settledRef.current = false
     const mateSetupFen = 'rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2'
     const mateChess = new Chess(mateSetupFen)
     const wSpecs = [
@@ -553,8 +598,11 @@ export function SabotageArenaView({
     )
 
     setOpponentType('hotseat')
+    setBaseFen(mateSetupFen)
+    setSanHistory([])
     setFen(mateSetupFen)
     setTurnCount(3)
+    setSelectedPiece(null)
     setWhiteState(wState)
     setBlackState(bState)
     setOutcome(null)
@@ -599,8 +647,10 @@ export function SabotageArenaView({
   const blackDisplayName = opponentType === 'bot' ? `${vesper.name} · ${vesper.title}` : 'Player 2 (Black)'
   const blackShortName = opponentType === 'bot' ? vesper.name : 'Black'
 
-  // Live Tug-of-War Momentum calculation (White vs Black dominance percentage)
-  const netDelta = whiteState.netPoints - blackState.netPoints
+  // Live Tug-of-War Momentum calculation (includes +500 completion bonus once match ends)
+  const displayWhiteNet = outcome?.ended ? outcome.whiteFinalPoints : whiteState.netPoints
+  const displayBlackNet = outcome?.ended ? outcome.blackFinalPoints : blackState.netPoints
+  const netDelta = displayWhiteNet - displayBlackNet
   const whiteMomentumPct = Math.max(10, Math.min(90, Math.round(50 + netDelta / 22)))
   const blackMomentumPct = 100 - whiteMomentumPct
 
@@ -612,6 +662,7 @@ export function SabotageArenaView({
       label: 'You (White)',
       shortLabel: 'White',
       state: whiteState,
+      displayNetPoints: displayWhiteNet,
       matchedSquares: whiteMatchedSquares,
       pieceSkin: skinId,
       accent: 'sky' as const,
@@ -621,6 +672,7 @@ export function SabotageArenaView({
       label: blackDisplayName,
       shortLabel: blackShortName,
       state: blackState,
+      displayNetPoints: displayBlackNet,
       matchedSquares: blackMatchedSquares,
       pieceSkin: activeBlackSkinId,
       accent: 'fuchsia' as const,
@@ -934,7 +986,7 @@ export function SabotageArenaView({
               <span className="text-sky-300 tabular-nums">
                 White · {whiteMomentumPct}%
                 <span className="hidden sm:inline ml-1.5 font-mono text-stone-300">
-                  ({whiteState.netPoints} pts)
+                  ({displayWhiteNet} pts)
                 </span>
               </span>
               <span className="text-[10px] uppercase tracking-wider font-extrabold text-stone-400">
@@ -946,7 +998,7 @@ export function SabotageArenaView({
               </span>
               <span className="text-rose-300 tabular-nums">
                 <span className="hidden sm:inline mr-1.5 font-mono text-stone-300">
-                  ({blackState.netPoints} pts)
+                  ({displayBlackNet} pts)
                 </span>
                 {blackMomentumPct}% · {blackShortName}
               </span>
@@ -973,9 +1025,9 @@ export function SabotageArenaView({
             data-testid="sabotage-mobile-summary"
             className={`${boardSizeClass} lg:hidden grid grid-cols-2 gap-2`}
           >
-            {sidesConfig.map(({ shortLabel, state, matchedSquares, pieceSkin, accent }) => {
+            {sidesConfig.map(({ shortLabel, state, displayNetPoints, matchedSquares, pieceSkin, accent }) => {
               const isTurn = chess.turn() === state.color && !outcome?.ended
-              const negative = state.netPoints < 0
+              const negative = displayNetPoints < 0
               return (
                 <div
                   key={`mob-${state.color}`}
@@ -996,7 +1048,7 @@ export function SabotageArenaView({
                         negative ? 'text-rose-400' : 'text-[#a3d160]'
                       }`}
                     >
-                      {state.netPoints} pts
+                      {displayNetPoints} pts
                     </span>
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-1">
@@ -1179,9 +1231,9 @@ export function SabotageArenaView({
           )}
 
           {/* Live Scoreboard Cards docked in right sidebar */}
-          {sidesConfig.map(({ label, state, matchedSquares, pieceSkin, accent, isVesper }) => {
+          {sidesConfig.map(({ label, state, displayNetPoints, matchedSquares, pieceSkin, accent, isVesper }) => {
             const isTurn = chess.turn() === state.color && !outcome?.ended
-            const negative = state.netPoints < 0
+            const negative = displayNetPoints < 0
             return (
               <div
                 key={state.color}
@@ -1241,7 +1293,7 @@ export function SabotageArenaView({
                         negative ? 'text-rose-400' : 'text-white'
                       }`}
                     >
-                      {state.netPoints}
+                      {displayNetPoints}
                     </div>
                   </div>
                 </div>

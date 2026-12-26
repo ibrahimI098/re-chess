@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import {
   CHARACTERS,
   type CharacterExpression,
@@ -38,14 +39,15 @@ const PALETTES: Record<CharacterId, PortraitPalette> = {
     eye: '#2d1e17',
     cheek: '#e58e73',
   },
-  'coach-clara': {
-    skin: '#f2c8a4',
-    skinShadow: '#dfa87f',
-    hair: '#5c3828',
+  'coach-daniel': {
+    skin: '#ecc29f',
+    skinShadow: '#d4a37d',
+    hair: '#4a3222',
+    hairAccent: '#6b4a33',
     outfit: '#3e5c39',
-    outfitTrim: '#a3d160',
-    eye: '#2d1e17',
-    cheek: '#e58e73',
+    outfitTrim: '#facc15',
+    eye: '#261b14',
+    cheek: '#df8c74',
   },
   mateo: {
     skin: '#dca578',
@@ -123,14 +125,15 @@ const PALETTES: Record<CharacterId, PortraitPalette> = {
     eye: '#262320',
     cheek: '#db937c',
   },
-  'gm-aria': {
-    skin: '#d99e73',
-    skinShadow: '#bc7f55',
-    hair: '#1f1a24',
-    outfit: '#2a3038',
+  'gm-mark': {
+    skin: '#e2b591',
+    skinShadow: '#c7956f',
+    hair: '#222026',
+    hairAccent: '#475569',
+    outfit: '#262f3b',
     outfitTrim: '#34d399',
-    eye: '#1b161f',
-    cheek: '#cc7b64',
+    eye: '#1a1b22',
+    cheek: '#d2866e',
   },
   sam: {
     skin: '#f5cfb0',
@@ -310,10 +313,7 @@ function renderEyesAndMouth(
 function renderHairBack(id: CharacterId, palette: PortraitPalette) {
   switch (id) {
     case 'clara':
-    case 'coach-clara':
       return <path d="M17 33 Q16 14 32 13 Q48 14 47 33 Q47 41 42 42 L22 42 Q17 41 17 33 Z" fill={palette.hair} />
-    case 'gm-aria':
-      return <path d="M16 36 Q15 13 32 12 Q49 13 48 36 Q48 45 43 47 L21 47 Q16 45 16 36 Z" fill={palette.hair} />
     case 'nadia':
       return (
         <g fill={palette.hair}>
@@ -342,7 +342,6 @@ function renderHairBack(id: CharacterId, palette: PortraitPalette) {
 function renderHairFrontAndAccessories(id: CharacterId, palette: PortraitPalette) {
   switch (id) {
     case 'clara':
-    case 'coach-clara':
       return (
         <g>
           {/* Soft bob bangs */}
@@ -350,13 +349,24 @@ function renderHairFrontAndAccessories(id: CharacterId, palette: PortraitPalette
           {/* Cozy café scarf */}
           <path d="M21 44 Q32 50 43 44 L45 52 Q32 56 19 52 Z" fill={palette.outfitTrim} />
           <path d="M35 49 L41 59 L34 59 L31 49 Z" fill={palette.outfitTrim} opacity="0.88" />
-          {id === 'coach-clara' && (
-            /* Tiny golden academy pin */
-            <g transform="translate(22 50)">
-              <polygon points="0,3 5,0.5 10,3 5,5.5" fill="#facc15" />
-              <rect x="4.2" y="4.5" width="1.6" height="3" fill="#fde047" />
-            </g>
-          )}
+        </g>
+      )
+
+    case 'coach-daniel':
+      return (
+        <g>
+          {/* Neat short warm-brown hair with subtle side part */}
+          <path d="M19.5 28 Q19 14.5 32 14 Q45 14.5 44.5 28 Q41 20.5 34.5 19.5 Q27.5 19 22 23.5 Q20.5 25.5 19.5 28 Z" fill={palette.hair} />
+          <path d="M25 17.5 Q32 16 38.5 18.5" fill="none" stroke={palette.hairAccent} strokeWidth="1.4" strokeLinecap="round" opacity="0.85" />
+          {/* Cozy academy cardigan over warm cream collar */}
+          <polygon points="27,44.5 32,53 37,44.5" fill="#f5efe6" />
+          <path d="M25 45 L32 54.5 L39 45" fill="none" stroke="#2d4429" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="32" cy="58" r="1.2" fill="#d6d3d1" />
+          {/* Gold academy lapel pin */}
+          <g transform="translate(37.5 49.5)">
+            <polygon points="0,3 4.5,0.5 9,3 4.5,5.5" fill="#facc15" stroke="#a16207" strokeWidth="0.6" />
+            <rect x="3.8" y="4.8" width="1.4" height="2.8" fill="#fde047" />
+          </g>
         </g>
       )
 
@@ -462,14 +472,18 @@ function renderHairFrontAndAccessories(id: CharacterId, palette: PortraitPalette
         </g>
       )
 
-    case 'gm-aria':
+    case 'gm-mark':
       return (
         <g>
-          {/* Poised wavy part */}
-          <path d="M19 29 Q20 15 32 15 Q44 15 45 29 Q39 20 30 21 Q23 22 19 29 Z" fill={palette.hair} />
-          {/* Blazer lapels + glowing emerald lapel pin */}
-          <polygon points="22,45 32,57 26,57 19,49" fill="#1e242b" />
-          <polygon points="42,45 32,57 38,57 45,49" fill="#1e242b" />
+          {/* Sharp neat short hair with clean side sweep */}
+          <path d="M19.5 27.5 Q19 14 31.5 13.5 Q45 14 44.5 27.5 Q41.5 20 35 19 Q27 18.5 22.5 22.5 Q20.5 24.5 19.5 27.5 Z" fill={palette.hair} />
+          <path d="M26 16.5 Q33 15 39.5 17.5" fill="none" stroke={palette.hairAccent} strokeWidth="1.4" strokeLinecap="round" opacity="0.7" />
+          {/* Crisp dress shirt & sleek tie */}
+          <polygon points="27.5,44.5 32,55 36.5,44.5" fill="#eef2f6" />
+          <polygon points="30.8,47 33.2,47 32.8,55 32,57 31.2,55" fill="#0f766e" />
+          {/* Sharp blazer lapels + glowing emerald lapel pin */}
+          <polygon points="22,45 32,58 26,58 19,49.5" fill="#181f28" />
+          <polygon points="42,45 32,58 38,58 45,49.5" fill="#181f28" />
           <polygon points="40,49 43,52 40,55 37,52" fill="#34d399" stroke="#ecfdf5" strokeWidth="0.8" />
         </g>
       )
@@ -545,6 +559,8 @@ export function CharacterPortrait({
   size = 'md',
   className = '',
 }: CharacterPortraitProps) {
+  const uid = useId().replace(/:/g, '')
+  const gradId = `rc-bg-${characterId}-${uid}`
   const character = CHARACTERS[characterId]
   const palette = PALETTES[characterId]
   const sizeClass = SIZE_CLASSES[size]
@@ -566,14 +582,14 @@ export function CharacterPortrait({
         aria-hidden="true"
       >
         <defs>
-          <radialGradient id={`rc-bg-${characterId}`} cx="50%" cy="32%" r="70%">
+          <radialGradient id={gradId} cx="50%" cy="32%" r="70%">
             <stop offset="0%" stopColor={character.accentHex} stopOpacity="0.32" />
             <stop offset="100%" stopColor={character.bgHex} stopOpacity="1" />
           </radialGradient>
         </defs>
 
         {/* Warm tinted studio medallion background */}
-        <rect width="64" height="64" fill={`url(#rc-bg-${characterId})`} />
+        <rect width="64" height="64" fill={`url(#${gradId})`} />
 
         {/* Soft rim halo */}
         <circle

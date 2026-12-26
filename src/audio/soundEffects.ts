@@ -227,7 +227,8 @@ export class SoundEngine {
     const ctx = this.ensureContext()
     if (!ctx) return
     try {
-      if (ctx.state === 'suspended') {
+      const state = ctx.state as string
+      if (state === 'suspended' || state === 'interrupted') {
         const maybePromise = ctx.resume()
         if (maybePromise && typeof maybePromise.catch === 'function') {
           maybePromise.catch(() => {})
@@ -313,7 +314,8 @@ export class SoundEngine {
     const ctx = this.ensureContext()
     if (!ctx || !this.masterGain) return null
     try {
-      if (ctx.state === 'suspended') {
+      const state = ctx.state as string
+      if (state === 'suspended' || state === 'interrupted') {
         const maybePromise = ctx.resume()
         if (maybePromise && typeof maybePromise.catch === 'function') {
           maybePromise.catch(() => {})
@@ -372,8 +374,9 @@ export class SoundEngine {
     if (!buffer) return
     const src = ctx.createBufferSource()
     src.buffer = buffer
+    src.loop = true
     // Random offset into buffer so each burst has a unique texture
-    const maxOffset = Math.max(0, (buffer.duration || 0.5) - opts.duration - 0.01)
+    const maxOffset = Math.max(0, (buffer.duration || 0.5) - 0.02)
     const offset = maxOffset > 0 ? Math.random() * maxOffset : 0
 
     const filter = ctx.createBiquadFilter()

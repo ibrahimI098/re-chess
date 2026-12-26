@@ -238,9 +238,9 @@ export function ArchitectPassport({ profile, onEquipTitle }: ArchitectPassportPr
                   soundEffects.playUiClick()
                   onEquipTitle(undefined)
                 }}
-                className="ml-0.5 p-0.5 rounded-full hover:bg-white/10 text-emerald-200/80 hover:text-white transition cursor-pointer"
+                className="ml-0.5 -my-1.5 -mr-1.5 min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-full hover:bg-white/10 text-emerald-200/80 hover:text-white transition cursor-pointer touch-manipulation"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           ) : (

@@ -766,10 +766,11 @@ export function AmbientAtmosphereCanvas({
     }
 
     const onVisibility = () => {
-      paused = document.hidden
-      if (paused) {
-        window.cancelAnimationFrame(rafId)
-      } else {
+      const nextPaused = document.hidden
+      if (nextPaused === paused) return
+      paused = nextPaused
+      window.cancelAnimationFrame(rafId)
+      if (!paused) {
         lastDrawMs = performance.now()
         rafId = window.requestAnimationFrame(drawFrame)
       }
@@ -783,6 +784,7 @@ export function AmbientAtmosphereCanvas({
     }
 
     return () => {
+      paused = true
       window.cancelAnimationFrame(rafId)
       window.removeEventListener('resize', syncSize)
       document.removeEventListener('visibilitychange', onVisibility)
@@ -796,7 +798,7 @@ export function AmbientAtmosphereCanvas({
       aria-hidden="true"
       data-testid="ambient-atmosphere-layer"
       data-ambient-mood={mood}
-      className="fixed inset-0 pointer-events-none z-[5] overflow-hidden transition-opacity duration-500"
+      className="fixed inset-0 pointer-events-none -z-10 overflow-hidden transition-opacity duration-500"
     >
       {backdropStyle && <div style={backdropStyle} className="absolute inset-0" />}
       <canvas ref={canvasRef} className="block w-full h-full" />

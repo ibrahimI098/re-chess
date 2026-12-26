@@ -7,9 +7,9 @@ export type CharacterId =
   | 'elena'
   | 'viktor'
   | 'grand-architect'
-  | 'coach-clara'
+  | 'coach-daniel'
   | 'master-kenji'
-  | 'gm-aria'
+  | 'gm-mark'
   | 'sam'
   | 'inspector-noir'
   | 'bolt'
@@ -374,40 +374,40 @@ export const CHARACTERS: Record<CharacterId, CharacterProfile> = {
   },
 
   // ======================== MODE MENTORS & RIVALS ========================
-  'coach-clara': {
-    id: 'coach-clara',
-    name: 'Coach Clara',
+  'coach-daniel': {
+    id: 'coach-daniel',
+    name: 'Coach Daniel',
     title: 'Academy Guide',
     role: 'mentor',
     accentHex: '#81b64c',
     bgHex: '#212b1c',
-    tagline: 'Warm, patient teacher who makes chess feel natural from move one.',
+    tagline: 'Warm, patient coach who makes chess feel natural from move one.',
     intro: 'Welcome to the Academy! Zero memorization needed — let’s feel how each piece moves.',
     lines: {
       onFlowStreak: [
         'Look at you go! That move felt completely natural.',
-        'Spot on! You’re picking this up so fast.',
-        'Beautiful — every piece is finding its voice!',
+        'Spot on! You’re picking this up fast.',
+        'Nicely done — every piece is finding its rhythm!',
       ],
       onCloseCall: [
-        'You’re one square away — take a calm peek at the glowing target.',
+        'You’re one square away — take a calm look at the glowing target.',
         'Almost there! Remember you can tap Show Hint anytime.',
       ],
       onVictory: [
-        'You nailed it! That’s one more real chess skill locked in forever.',
-        'Wonderful work — ready for the next little chapter?',
-        'Look how cleanly that came together! I’m proud of you.',
+        'You nailed it! That’s one more real chess skill locked in for good.',
+        'Great work — ready for the next lesson?',
+        'Look how cleanly that came together! Proud of your progress.',
       ],
       onDefeat: [
         'No worries at all — every master learns by trying one more time.',
-        'Let’s reset and walk through it gently together.',
+        'Let’s reset and walk through it step by step together.',
       ],
       onRivalCounter: [
         'See how the other side answers? That’s real chess dialogue.',
         'Watch what space opened up after that reply!',
       ],
       onEncouragement: [
-        'Tap any piece to see its friendly movement dots — no guesswork!',
+        'Tap any piece to see its movement dots — no guesswork needed!',
         'Take your time. There’s no clock rushing you in the Academy.',
       ],
     },
@@ -452,34 +452,34 @@ export const CHARACTERS: Record<CharacterId, CharacterProfile> = {
     },
   },
 
-  'gm-aria': {
-    id: 'gm-aria',
-    name: 'GM Aria',
+  'gm-mark': {
+    id: 'gm-mark',
+    name: 'GM Mark',
     title: 'Co-op Mentor',
     role: 'partner',
     eloTag: '2180 Elo',
     accentHex: '#34d399',
     bgHex: '#192b26',
-    tagline: 'Encouraging Grandmaster teammate who highlights crisp shared setups.',
+    tagline: 'Poised Grandmaster teammate who highlights crisp shared setups.',
     intro: 'I’ve got Black — let’s build this blueprint side by side!',
     lines: {
       onFlowStreak: [
         'We’re totally in sync! Keep that momentum rolling.',
-        'Gorgeous move, partner — I’ll follow right up!',
-        'That synergy is unstoppable!',
+        'Sharp move, partner — I’ll follow right up!',
+        'That teamwork is unstoppable!',
       ],
       onCloseCall: [
-        'Careful on this link — check the glowing guide if you want a second opinion.',
+        'Stay sharp on this link — check the glowing guide if you want a second opinion.',
         'Almost home! One smooth handoff left.',
       ],
       onVictory: [
-        'Dream teamwork! We sculpted that board like pros.',
+        'Great teamwork! We sculpted that board like pros.',
         'High five! That shared finish felt effortless.',
-        'In perfect harmony from start to finish!',
+        'In perfect sync from start to finish!',
       ],
       onDefeat: [
         'We boxed ourselves in a bit there — let’s rewind or try a fresh line together!',
-        'No sweat, partner — we’ll nail it on the next take.',
+        'No sweat, partner — we’ll nail it on the next run.',
       ],
       onRivalCounter: [
         'I’ll clear the lane for your next piece!',
@@ -487,7 +487,7 @@ export const CHARACTERS: Record<CharacterId, CharacterProfile> = {
       ],
       onEncouragement: [
         'Try opening a central file — I’ll back you up right behind it.',
-        'You’re doing great — follow your intuition!',
+        'You’re doing great — trust your instincts!',
       ],
     },
   },

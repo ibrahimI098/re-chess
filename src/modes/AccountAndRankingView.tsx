@@ -128,6 +128,10 @@ service cloud.firestore {
       allow create: if request.auth != null && request.resource.data.ownerUid == request.auth.uid;
       allow update, delete: if request.auth != null && resource.data.ownerUid == request.auth.uid;
     }
+    match /rooms/{roomCode} {
+      allow read: if true;
+      allow create, update: if request.auth != null;
+    }
   }
 }`
 
@@ -452,6 +456,14 @@ export function AccountAndRankingView({
     }
     saveCustomFirebaseConfig(parsed)
     setFbTick((t) => t + 1)
+    const liveServices = getFirebaseServices()
+    if (liveServices.mode !== 'firebase-cloud') {
+      setFbMsg({
+        type: 'err',
+        text: `Could not initialize Firebase project "${parsed.projectId}". Check your apiKey, authDomain, and projectId and try again.`,
+      })
+      return
+    }
     await syncProfileToBackend(profile)
     setFbMsg({
       type: 'ok',
@@ -509,6 +521,7 @@ export function AccountAndRankingView({
           ghostOverlayDefault={profile.ghostOverlayDefault}
           onToggleGhostDefault={onToggleGhostDefault}
           hideHandHoldingHints={true}
+          lockTimerOnReset={true}
           coinReward={0}
           modeLabel="Elo Placement Test"
           playerDisplayName={profile.displayName}
@@ -893,7 +906,20 @@ export function AccountAndRankingView({
                   type="button"
                   data-testid="lichess-oauth-btn"
                   disabled={syncBusy}
-                  onClick={() => void startLichessOAuthFlow(profile.uid)}
+                  onClick={async () => {
+                    setSyncMsg(null)
+                    try {
+                      await startLichessOAuthFlow(profile.uid)
+                    } catch (err) {
+                      setSyncMsg({
+                        type: 'err',
+                        text:
+                          err instanceof Error
+                            ? err.message
+                            : 'Could not start Lichess OAuth sign-in. Ensure you are on HTTPS with browser storage enabled, or use Option 2 below.',
+                      })
+                    }
+                  }}
                   className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg bg-[#81b64c] hover:bg-[#6fa03f] text-xs font-bold text-white cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -1062,7 +1088,10 @@ export function AccountAndRankingView({
             { label: 'Sabotage Wins', value: profile.sabotageWins },
             { label: 'Co-op Clears', value: profile.coopGamesCompleted },
             { label: 'Royale Crowns', value: profile.tournamentsWon },
-            { label: 'Daily Streak', value: `${profile.dailyStreak} days` },
+            {
+              label: 'Daily Streak',
+              value: `${profile.dailyStreak} ${profile.dailyStreak === 1 ? 'day' : 'days'}`,
+            },
           ].map((stat) => (
             <div
               key={stat.label}

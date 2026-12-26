@@ -27,18 +27,31 @@ export function contrastRatio(hexA: string, hexB: string): number {
   return (lighter + 0.05) / (darker + 0.05)
 }
 
+function expandHex(hex: string): string {
+  const clean = hex.trim().replace(/^#/, '')
+  if (clean.length === 3) {
+    return clean
+      .split('')
+      .map((ch) => ch + ch)
+      .join('')
+  }
+  return clean
+}
+
 export function blendHex(baseHex: string, overlayHex: string, alpha: number): string {
-  const b = parseInt(baseHex.replace('#', ''), 16)
-  const o = parseInt(overlayHex.replace('#', ''), 16)
+  const safeAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0
+  const b = parseInt(expandHex(baseHex), 16)
+  const o = parseInt(expandHex(overlayHex), 16)
+  if (!Number.isFinite(b) || !Number.isFinite(o)) return baseHex
   const br = (b >> 16) & 255
   const bg = (b >> 8) & 255
   const bb = b & 255
   const or = (o >> 16) & 255
   const og = (o >> 8) & 255
   const ob = o & 255
-  const r = Math.round(br + (or - br) * alpha)
-  const g = Math.round(bg + (og - bg) * alpha)
-  const bl = Math.round(bb + (ob - bb) * alpha)
+  const r = Math.round(br + (or - br) * safeAlpha)
+  const g = Math.round(bg + (og - bg) * safeAlpha)
+  const bl = Math.round(bb + (ob - bb) * safeAlpha)
   return `#${((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1)}`
 }
 

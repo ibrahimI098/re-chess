@@ -13,7 +13,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { ChessBoardView } from '../components/ChessBoardView'
 import { DualBoardArena } from '../components/DualBoardArena'
@@ -22,6 +22,7 @@ import { ChessPieceSvg } from '../components/pieces/ChessPieceSvg'
 import { getBoardTheme } from '../config/cosmetics'
 import { REAL_CHESS_BLUEPRINTS } from '../data/realChessLibrary'
 import { buildBlueprintFromMoves } from '../engine/blueprintGenerator'
+import { evaluateTargetMatch } from '../engine/scoringAndFeasibility'
 import type {
   BoardThemeId,
   BoardViewMode,
@@ -31,6 +32,28 @@ import type {
   VfxId,
 } from '../types/game'
 import { encodeCustomBlueprintUrl } from '../utils/challengeUrl'
+
+const CREATOR_PUBLISHED_SIGS_KEY = 'rechess_creator_published_sigs_v1'
+const CREATOR_SOLVED_IDS_KEY = 'rechess_creator_solved_ids_v1'
+
+function loadStringList(storageKey: string): string[] {
+  try {
+    const raw = localStorage.getItem(storageKey)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function saveStringList(storageKey: string, list: string[]) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(list.slice(-200)))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function formatTargetModeLabel(mode: TargetMode): string {
   switch (mode) {
@@ -123,6 +146,7 @@ interface CreatorStudioViewProps {
   ghostOverlayDefault: boolean
   onToggleGhostDefault: (val: boolean) => void
   displayName: string
+  architectTitle?: string
   customBlueprints: CustomBlueprintItem[]
   upvotedBlueprintIds: string[]
   incomingBlueprint: CustomBlueprintItem | null
@@ -130,7 +154,9 @@ interface CreatorStudioViewProps {
   onPublishBlueprint: (item: CustomBlueprintItem) => void
   onToggleUpvote: (id: string) => void
   onDeleteBlueprint?: (id: string) => void
-  onPuzzleSolved: (reward: number) => void
+  onPuzzleSolved: (reward: number, meta?: { stars?: number; rewinds?: number }) => void
+  onRecordPersonalBest?: (key: string, moves: number, elapsedMs: number) => boolean
+  onFlowStreak?: (streak: number) => void
 }
 
 export function CreatorStudioView({
@@ -142,6 +168,7 @@ export function CreatorStudioView({
   ghostOverlayDefault,
   onToggleGhostDefault,
   displayName,
+  architectTitle,
   customBlueprints,
   upvotedBlueprintIds,
   incomingBlueprint,
@@ -150,6 +177,8 @@ export function CreatorStudioView({
   onToggleUpvote,
   onDeleteBlueprint,
   onPuzzleSolved,
+  onRecordPersonalBest,
+  onFlowStreak,
 }: CreatorStudioViewProps) {
   const [subTab, setSubTab] = useState<'create' | 'shelf'>(
     incomingBlueprint ? 'shelf' : 'create'
@@ -158,6 +187,21 @@ export function CreatorStudioView({
     incomingBlueprint
   )
   const [isTestPlayingDraft, setIsTestPlayingDraft] = useState(false)
+  const [publishedSigs, setPublishedSigs] = useState<string[]>(() =>
+    loadStringList(CREATOR_PUBLISHED_SIGS_KEY)
+  )
+  const [solvedShelfIds, setSolvedShelfIds] = useState<string[]>(() =>
+    loadStringList(CREATOR_SOLVED_IDS_KEY)
+  )
+  const [wasShelfSolvedBeforeRun, setWasShelfSolvedBeforeRun] = useState<boolean>(false)
+  const [newPbId, setNewPbId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (playingItem) {
+      setWasShelfSolvedBeforeRun(solvedShelfIds.includes(playingItem.id))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playingItem?.id])
 
   // Creator Editor State
   const [fenHistory, setFenHistory] = useState<string[]>([new Chess().fen()])
@@ -272,6 +316,18 @@ export function CreatorStudioView({
     createdAt: 'Just now',
   })
 
+  const isDraftAlreadySolvedAtStart = (): boolean => {
+    if (movesSan.length < 2) return true
+    const bp = buildBlueprintFromMoves({
+      id: 'draft-check',
+      seed: 'draft-check',
+      movesSan,
+      targetMode,
+      title: title || 'Draft',
+    })
+    return evaluateTargetMatch(new Chess(), bp.targetFen, bp.targetMode, bp.targetSpecs).isComplete
+  }
+
   const handlePublish = () => {
     if (movesSan.length < 2) {
       soundEffects.playBlocked()
@@ -280,10 +336,21 @@ export function CreatorStudioView({
       return
     }
 
-    const signature = movesSan.join(' ')
-    const isDuplicate = customBlueprints.some(
-      (bp) => bp.targetMode === targetMode && bp.movesSan.join(' ') === signature
-    )
+    if (isDraftAlreadySolvedAtStart()) {
+      soundEffects.playBlocked()
+      setStatusIsWarning(true)
+      setStatusMessage(
+        'Pieces returned to their starting squares — sculpt a position that differs from the starting board before publishing!'
+      )
+      return
+    }
+
+    const signature = `${targetMode}|${movesSan.join(' ')}`
+    const isDuplicate =
+      publishedSigs.includes(signature) ||
+      customBlueprints.some(
+        (bp) => bp.targetMode === targetMode && bp.movesSan.join(' ') === movesSan.join(' ')
+      )
     if (isDuplicate) {
       soundEffects.playBlocked()
       setStatusIsWarning(true)
@@ -294,6 +361,9 @@ export function CreatorStudioView({
     }
 
     const item = buildItemFromEditor()
+    const nextSigs = [...publishedSigs, signature]
+    setPublishedSigs(nextSigs)
+    saveStringList(CREATOR_PUBLISHED_SIGS_KEY, nextSigs)
     soundEffects.playSnapMatch()
     onPublishBlueprint(item)
     setStatusIsWarning(false)
@@ -306,6 +376,14 @@ export function CreatorStudioView({
       soundEffects.playBlocked()
       setStatusIsWarning(true)
       setStatusMessage('Play at least 2 legal moves before generating a share link!')
+      return
+    }
+    if (isDraftAlreadySolvedAtStart()) {
+      soundEffects.playBlocked()
+      setStatusIsWarning(true)
+      setStatusMessage(
+        'Pieces are back on their starting squares — sculpt a changed board position before sharing!'
+      )
       return
     }
     const item = buildItemFromEditor()
@@ -327,6 +405,14 @@ export function CreatorStudioView({
       setStatusMessage('Play at least 2 legal moves on the board to test-play your draft!')
       return
     }
+    if (isDraftAlreadySolvedAtStart()) {
+      soundEffects.playBlocked()
+      setStatusIsWarning(true)
+      setStatusMessage(
+        'Pieces are back on their starting squares — move pieces into a new formation to test-play!'
+      )
+      return
+    }
     soundEffects.playUiClick()
     setIsTestPlayingDraft(true)
     setPlayingItem(buildItemFromEditor())
@@ -345,6 +431,8 @@ export function CreatorStudioView({
       strategySummary: playingItem.strategyNote,
       forgiving: true,
     })
+
+    const alreadySolvedShelf = solvedShelfIds.includes(playingItem.id)
 
     return (
       <div className="space-y-4">
@@ -378,9 +466,38 @@ export function CreatorStudioView({
           onChangeViewMode={onChangeViewMode}
           ghostOverlayDefault={ghostOverlayDefault}
           onToggleGhostDefault={onToggleGhostDefault}
-          coinReward={isTestPlayingDraft ? 0 : 60}
-          onSolved={() => {
-            if (!isTestPlayingDraft) onPuzzleSolved(60)
+          coinReward={isTestPlayingDraft || wasShelfSolvedBeforeRun ? 0 : 60}
+          modeLabel="Creator Shelf"
+          playerDisplayName={displayName}
+          architectTitle={architectTitle}
+          isNewPersonalBest={newPbId === playingItem.id}
+          onFlowStreak={onFlowStreak}
+          extraSolveBadge={
+            isTestPlayingDraft
+              ? 'Draft Verified Solvable ✓'
+              : wasShelfSolvedBeforeRun
+                ? 'Practice Re-solve (Blueprint Already Claimed)'
+                : undefined
+          }
+          onStateChange={(_, san) => {
+            if (san.length === 0) {
+              setWasShelfSolvedBeforeRun(alreadySolvedShelf)
+            }
+          }}
+          onSolved={(stats) => {
+            if (isTestPlayingDraft) return
+            const isPb =
+              onRecordPersonalBest?.(
+                `creator-${playingItem.id}`,
+                stats.moves,
+                stats.elapsedMs
+              ) ?? false
+            setNewPbId(isPb ? playingItem.id : null)
+            if (alreadySolvedShelf) return
+            const nextSolved = [...solvedShelfIds, playingItem.id]
+            setSolvedShelfIds(nextSolved)
+            saveStringList(CREATOR_SOLVED_IDS_KEY, nextSolved)
+            onPuzzleSolved(60, { stars: stats.stars, rewinds: stats.rewinds })
           }}
         />
       </div>

@@ -64,7 +64,7 @@ interface RoundStandingRow {
 }
 
 const CONTENDER_NAMES = [
-  'Aria_Architect',
+  'GM_Mark',
   'KaitoSensei',
   'MinaMorphy',
   'KnightRunner',
@@ -338,60 +338,49 @@ export function TournamentRoyaleView({
     setPhase('playing')
   }
 
-  // Live Cutoff Zone Standing Calculation (SAFE ZONE vs DANGER ZONE)
+  // Projected Final Cutoff Zone Standing Calculation (consistent with Lock In Score Early)
   const advanceCount = cutoffs[currentRound - 1] ?? 1
   const liveCutoffStatus = useMemo(() => {
-    const liveEntries: Array<{
+    const projectedEntries: Array<{
       isUser: boolean
       completed: boolean
       points: number
       moves: number
       elapsedMs: number
-    }> = roundAiSimRows.map((r) => {
-      const finishedNow = r.completed && r.elapsedMs <= roundElapsedMs
-      if (finishedNow) {
-        return {
-          isUser: false,
-          completed: true,
-          points: 1000,
-          moves: r.moves,
-          elapsedMs: r.elapsedMs,
-        }
-      }
-      const progressFrac = Math.min(0.92, roundElapsedMs / Math.max(1500, r.elapsedMs))
-      return {
-        isUser: false,
-        completed: false,
-        points: Math.round(r.proximityPoints * progressFrac),
-        moves: Math.max(1, Math.round(r.moves * progressFrac)),
-        elapsedMs: roundElapsedMs,
-      }
-    })
+    }> = roundAiSimRows.map((r) => ({
+      isUser: false,
+      completed: r.completed,
+      points: r.completed ? 1000 : r.proximityPoints,
+      moves: r.moves,
+      elapsedMs: r.elapsedMs,
+    }))
 
-    liveEntries.push({
+    const hasStarted = userCurrentEval.moves > 0 || userCurrentEval.points > 0
+    projectedEntries.push({
       isUser: true,
       completed: false,
       points: userCurrentEval.points,
-      moves: userCurrentEval.moves,
-      elapsedMs: roundElapsedMs,
+      moves: hasStarted ? Math.max(1, userCurrentEval.moves) : Number.MAX_SAFE_INTEGER,
+      elapsedMs: Math.max(500, roundElapsedMs),
     })
 
-    liveEntries.sort((a, b) => {
+    projectedEntries.sort((a, b) => {
       if (a.completed !== b.completed) return a.completed ? -1 : 1
       if (a.points !== b.points) return b.points - a.points
       if (a.moves !== b.moves) return a.moves - b.moves
       return a.elapsedMs - b.elapsedMs
     })
 
-    const rankIdx = liveEntries.findIndex((e) => e.isUser)
-    const liveRank = rankIdx >= 0 ? rankIdx + 1 : liveEntries.length
-    const cutoffEntry = liveEntries[Math.min(advanceCount - 1, liveEntries.length - 1)]
-    const cutoffPoints = cutoffEntry?.points ?? 0
-    const isSafe = liveRank <= advanceCount
+    const rankIdx = projectedEntries.findIndex((e) => e.isUser)
+    const liveRank = rankIdx >= 0 ? rankIdx + 1 : projectedEntries.length
+    const cutoffEntry = projectedEntries[Math.min(advanceCount - 1, projectedEntries.length - 1)]
+    const cutoffPoints = cutoffEntry?.points ?? 1000
+    const cutoffNeedsCompletion = Boolean(cutoffEntry?.completed)
+    const isSafe = hasStarted && liveRank <= advanceCount
     const isBubble = isSafe && advanceCount > 1 && liveRank >= advanceCount - 1
     const pointsGap = Math.max(0, cutoffPoints - userCurrentEval.points)
 
-    return { liveRank, isSafe, isBubble, pointsGap }
+    return { liveRank, isSafe, isBubble, pointsGap, cutoffPoints, cutoffNeedsCompletion }
   }, [roundAiSimRows, roundElapsedMs, userCurrentEval.points, userCurrentEval.moves, advanceCount])
 
   if (phase === 'lobby') {
@@ -807,7 +796,7 @@ export function TournamentRoyaleView({
                 Contenders Finished: {contendersFinishedCount} / {Math.max(1, aliveCount - 1)}
               </span>
 
-              {/* Live SAFE ZONE / DANGER ZONE Cutoff Badge */}
+              {/* Projected Final Cutoff Badge */}
               <span
                 data-testid="royale-cutoff-zone"
                 className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-extrabold text-[11px] border tabular-nums ${
@@ -827,7 +816,11 @@ export function TournamentRoyaleView({
                   <>
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                     DANGER ZONE · #{liveCutoffStatus.liveRank} / Top {advanceCount}
-                    {liveCutoffStatus.pointsGap > 0 && ` (+${liveCutoffStatus.pointsGap} pts to qualify)`}
+                    {liveCutoffStatus.cutoffNeedsCompletion
+                      ? ' (Finish blueprint to survive)'
+                      : liveCutoffStatus.pointsGap > 0
+                        ? ` (+${liveCutoffStatus.pointsGap} pts to cutoff ${liveCutoffStatus.cutoffPoints})`
+                        : ''}
                   </>
                 )}
               </span>
@@ -839,6 +832,11 @@ export function TournamentRoyaleView({
           <button
             type="button"
             data-testid="royale-lock-in-btn"
+            title={
+              liveCutoffStatus.isSafe
+                ? 'Your current score is projected to survive the cutoff'
+                : `Warning: Below projected cutoff (${liveCutoffStatus.cutoffPoints} pts) — locking in now risks elimination`
+            }
             onClick={() => {
               soundEffects.playUiClick()
               const actualElapsedMs = Math.max(500, Date.now() - roundStartMsRef.current)
@@ -849,9 +847,16 @@ export function TournamentRoyaleView({
                 elapsedMs: actualElapsedMs,
               })
             }}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg bg-[#21201d] hover:bg-[#3d3b38] border border-[#4a4742] text-xs font-bold text-amber-200 cursor-pointer"
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border text-xs font-bold cursor-pointer ${
+              liveCutoffStatus.isSafe
+                ? 'bg-[#21201d] hover:bg-[#3d3b38] border-[#81b64c]/60 text-[#a3d160]'
+                : 'bg-rose-950/40 hover:bg-rose-950/65 border-rose-500/50 text-rose-200'
+            }`}
           >
-            <Award className="w-3.5 h-3.5" /> Lock In Score Early
+            <Award className="w-3.5 h-3.5" />
+            {liveCutoffStatus.isSafe
+              ? 'Lock In Score Early'
+              : 'Lock In Score Early (Elimination Risk)'}
           </button>
           <button
             type="button"
@@ -876,6 +881,7 @@ export function TournamentRoyaleView({
         ghostOverlayDefault={profile.ghostOverlayDefault}
         onToggleGhostDefault={onToggleGhostDefault}
         hideHandHoldingHints={true}
+        lockTimerOnReset={true}
         suppressVictoryFx={true}
         modeLabel="Royale Cup"
         playerDisplayName={profile.displayName}
@@ -890,11 +896,12 @@ export function TournamentRoyaleView({
           setUserCurrentEval({ points: ev.proximityPoints, moves: san.length })
         }}
         onSolved={(stats) => {
+          const actualElapsedMs = Math.max(500, Date.now() - roundStartMsRef.current)
           resolveCurrentRound({
             completed: true,
             proximityPoints: 1000,
             moves: stats.moves,
-            elapsedMs: stats.elapsedMs,
+            elapsedMs: actualElapsedMs,
           })
         }}
       />

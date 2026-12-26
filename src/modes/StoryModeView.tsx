@@ -626,7 +626,7 @@ export function StoryModeView({
               .slice(0, 2)
               .map(
                 (j) =>
-                  `${PIECE_NAME[j.piece]} makes ${j.hops} moves (${j.path.join(' → ')})`
+                  `${PIECE_NAME[j.piece]} makes ${j.hops} ${j.hops === 1 ? 'move' : 'moves'} (${j.path.join(' → ')})`
               )
               .join(' · ')}
           </div>
@@ -884,8 +884,11 @@ export function StoryModeView({
           extraRightPanel={storyJobPanel}
           onStateChange={(_, san) => {
             setLiveSanHistory(san)
-            if (san.length === 0 && (storyStars[briefing.stageKey] ?? 0) > 0) {
-              setStageWasReplay(true)
+            if (san.length === 0) {
+              setStageSolvedKey(null)
+              if ((storyStars[briefing.stageKey] ?? 0) > 0) {
+                setStageWasReplay(true)
+              }
             }
           }}
           onSolved={(stats) => {

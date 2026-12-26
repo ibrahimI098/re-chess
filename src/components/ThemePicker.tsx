@@ -32,6 +32,8 @@ export function ThemePicker({
     }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
         setOpen(false)
       }
     }

@@ -153,6 +153,14 @@ export function DailyBoardView({
   const tierCfg = DAILY_TIERS.find((t) => t.id === tier) ?? DAILY_TIERS[0]
   const dailyKey = `${dateStr}-${tier}`
   const isCompleted = completedDailyKeys.includes(dailyKey)
+  const [wasCompletedBeforeSolve, setWasCompletedBeforeSolve] = useState<boolean>(
+    () => completedDailyKeys.includes(`${getResetClockState().dateStr}-easy`)
+  )
+
+  useEffect(() => {
+    setWasCompletedBeforeSolve(completedDailyKeys.includes(dailyKey))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dailyKey])
   const solvedTodayCount = useMemo(
     () =>
       DAILY_TIERS.filter((t) => completedDailyKeys.includes(`${dateStr}-${t.id}`)).length,
@@ -205,7 +213,7 @@ export function DailyBoardView({
       }))
     }
     return [
-      { name: 'Aria_Architect', moves: tierCfg.ply, time: '9.4s', isUser: false },
+      { name: 'GM_Mark', moves: tierCfg.ply, time: '9.4s', isUser: false },
       { name: 'KnightRunner', moves: tierCfg.ply + 1, time: '12.8s', isUser: false },
       { name: 'PixelPawn', moves: tierCfg.ply + 2, time: '16.2s', isUser: false },
     ]
@@ -387,14 +395,18 @@ export function DailyBoardView({
         onChangeViewMode={onChangeViewMode}
         ghostOverlayDefault={ghostOverlayDefault}
         onToggleGhostDefault={onToggleGhostDefault}
-        coinReward={isCompleted ? 0 : tierCfg.reward}
+        coinReward={wasCompletedBeforeSolve ? 0 : tierCfg.reward}
         modeLabel="Daily Board"
         dailyStreak={dailyStreak}
         playerDisplayName={profile.displayName}
         architectTitle={architectTitle}
         isNewPersonalBest={newPbKey === dailyKey}
         onFlowStreak={onFlowStreak}
-        extraSolveBadge={isCompleted ? 'Daily Tier Already Claimed Today ✓' : 'Daily Streak Updated!'}
+        extraSolveBadge={
+          wasCompletedBeforeSolve
+            ? 'Daily Tier Already Claimed Today ✓'
+            : 'Daily Streak Updated!'
+        }
         showPlayNextButton={Boolean(nextUnsolvedTier)}
         onPlayNext={nextUnsolvedTier ? () => setTier(nextUnsolvedTier.id) : undefined}
         playNextLabel={
@@ -402,6 +414,11 @@ export function DailyBoardView({
             ? `Play Next Daily Tier (${nextUnsolvedTier.label}) →`
             : 'Play Next Daily Tier →'
         }
+        onStateChange={(_, san) => {
+          if (san.length === 0) {
+            setWasCompletedBeforeSolve(isCompleted)
+          }
+        }}
         onSolved={(stats) => {
           const isNewPb =
             onRecordPersonalBest?.(`daily-${dailyKey}`, stats.moves, stats.elapsedMs) ?? false

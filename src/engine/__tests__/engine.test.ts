@@ -27,12 +27,13 @@ import {
   getNextGuidedHint,
   pickSabotageBotMove,
 } from '../hintAndBot'
-import { analyzePositionForSensei } from '../senseiAnalyzer'
+import { analyzePositionForSensei, computePositionHarmony } from '../senseiAnalyzer'
 import {
   calculateRerollPenalty,
   checkTargetFeasibility,
   createInitialSideState,
   evaluateTargetMatch,
+  parseSquare,
   recalculateSidePoints,
   rerollDynamicTarget,
   resolveMatchOutcome,
@@ -924,5 +925,28 @@ describe('Re:Chess Core Engine', () => {
     expect(
       evaluateTargetMatch(chess, bp.targetFen, bp.targetMode, bp.targetSpecs).isComplete
     ).toBe(true)
+  })
+
+  it('verifies parseSquare light/dark parity, lone-King harmony scoring, and rerollDynamicTarget excludeSquares', () => {
+    // 1. Standard chessboard square colors: a1 & h8 are dark, h1 & a8 are light
+    expect(parseSquare('a1').isLight).toBe(false)
+    expect(parseSquare('h1').isLight).toBe(true)
+    expect(parseSquare('a8').isLight).toBe(true)
+    expect(parseSquare('h8').isLight).toBe(false)
+
+    // 2. A lone White King (all 4 minor pieces captured) must NOT receive Radiant Harmony
+    const loneKing = new Chess('4k3/8/8/8/8/8/8/4K3 w - - 0 1')
+    const harmony = computePositionHarmony(loneKing, 'w')
+    expect(harmony.label).not.toBe('Radiant Harmony')
+    expect(harmony.score).toBeLessThan(82)
+
+    // 3. rerollDynamicTarget respects excludeSquares and avoids pre-solved overlap
+    const startBoard = new Chess()
+    const excluded = ['c4', 'f3', 'd4', 'e4', 'c3', 'd3', 'e3'] as const
+    const rerolled = rerollDynamicTarget(startBoard, 'w', 'spotlight', 1, [...excluded])
+    expect(rerolled.length).toBeGreaterThan(0)
+    for (const spec of rerolled) {
+      expect(excluded).not.toContain(spec.square)
+    }
   })
 })

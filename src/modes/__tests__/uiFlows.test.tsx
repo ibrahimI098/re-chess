@@ -340,6 +340,9 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     // 2. 2P Co-op: Easy solo practice helper works, Hard Silent Telepathy locks out helpers
     clickButtonByText(container, '2P Co-op')
     expect(container.querySelector('[data-testid="mentor-comms-panel"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="coop-partner-card"]')?.textContent).toContain(
+      'GM Mark'
+    )
 
     const karmaBefore = Number(
       container.querySelector('[title="Mentor Karma"]')?.textContent?.trim() ?? 0
@@ -652,6 +655,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     const initialCoins = coinsBadge()
     expect(initialCoins).toBeGreaterThan(0)
     expect(container.textContent).toContain('Sculpt your very first Re:Chess move')
+    expect(container.textContent).toContain('Coach Daniel')
 
     const g1Btn = container.querySelector('button[aria-label*="g1"]') as HTMLButtonElement
     const f3Btn = container.querySelector('button[aria-label*="f3"]') as HTMLButtonElement
@@ -948,11 +952,19 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     clickButtonByText(container, 'Launch 30-Player Royale Tournament')
     expect(container.querySelector('[data-testid="royale-cutoff-zone"]')).not.toBeNull()
 
-    // 6. Leaderboards Top-3 Medal Podium (awaits async standings fetch)
+    // 6. Academy Coach Daniel strip
+    clickButtonByText(container, 'Academy')
+    const coachStrip = container.querySelector('[data-testid="academy-coach-daniel"]')
+    expect(coachStrip).not.toBeNull()
+    expect(coachStrip?.textContent).toContain('Coach Daniel')
+
+    // 7. Leaderboards Top-3 Medal Podium (awaits async standings fetch)
     clickButtonByText(container, 'Leaderboards')
     await act(async () => {
       await new Promise((r) => setTimeout(r, 30))
     })
-    expect(container.querySelector('[data-testid="leaderboard-podium"]')).not.toBeNull()
+    const podium = container.querySelector('[data-testid="leaderboard-podium"]')
+    expect(podium).not.toBeNull()
+    expect(podium?.textContent).toContain('GM_Mark')
   })
 })

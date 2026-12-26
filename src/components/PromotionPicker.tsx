@@ -33,6 +33,7 @@ export function PromotionPicker({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
+        e.stopImmediatePropagation()
         onCancel()
       }
     }
@@ -56,7 +57,7 @@ export function PromotionPicker({
         onClick={(e) => e.stopPropagation()}
         className="flex flex-col items-center gap-3 rounded-2xl bg-[#1e1d1a]/95 border border-[#3d3b38] px-4 py-4 shadow-2xl max-w-full"
       >
-        <div className="text-sm font-bold text-white rc-keep-white text-center">
+        <div className="text-sm font-bold text-white text-center">
           Pawn Reached the End! Choose Promotion:
         </div>
         <div className="flex flex-wrap justify-center gap-2">
@@ -77,7 +78,7 @@ export function PromotionPicker({
           <button
             type="button"
             onClick={onCancel}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-[#272522] hover:bg-[#35322e] border border-[#4a4742] text-xs font-bold text-stone-200 rc-keep-white transition cursor-pointer touch-manipulation"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-[#272522] hover:bg-[#35322e] border border-[#4a4742] text-xs font-bold text-stone-200 transition cursor-pointer touch-manipulation"
           >
             <X className="w-3.5 h-3.5" />
             Cancel

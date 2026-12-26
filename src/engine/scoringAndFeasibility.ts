@@ -12,7 +12,7 @@ const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const
 export function parseSquare(sq: Square): { file: number; rank: number; isLight: boolean } {
   const file = FILES.indexOf(sq[0] as (typeof FILES)[number])
   const rank = Number(sq[1]) // 1..8
-  const isLight = (file + rank) % 2 === 1
+  const isLight = (file + rank) % 2 === 0
   return { file, rank, isLight }
 }
 
@@ -186,7 +186,7 @@ function listPiecesOnBoard(chess: Chess, color: Color): BoardPieceInfo[] {
         color,
         file: c,
         rank,
-        isLight: (c + rank) % 2 === 1,
+        isLight: (c + rank) % 2 === 0,
       })
     }
   }
@@ -240,7 +240,7 @@ function checkColorSpecsFeasibility(
           type: cell.type,
           file: c,
           rank,
-          isLight: (c + rank) % 2 === 1,
+          isLight: (c + rank) % 2 === 0,
         })
       } else if (cell.type !== 'k') {
         oppCapturableCount++
@@ -524,11 +524,29 @@ export function rerollDynamicTarget(
   chess: Chess,
   color: Color,
   targetMode: TargetMode,
-  seedSalt: number
+  seedSalt: number,
+  excludeSquares?: Square[]
 ): TargetCellSpec[] {
   const rng = createSeededRng(`reroll-${chess.fen()}-${color}-${targetMode}-${seedSalt}`)
   const myPieces = listPiecesOnBoard(chess, color)
   const desiredCount = Math.min(myPieces.length, Math.max(1, Math.min(4, myPieces.length)))
+  const excludedSet = new Set<Square>(excludeSquares ?? [])
+
+  const pickNonExcludedFirst = (pool: BoardPieceInfo[], count: number): BoardPieceInfo[] => {
+    const preferred = pool.filter((p) => !excludedSet.has(p.square))
+    const fallback = pool.filter((p) => excludedSet.has(p.square))
+    const chosen: BoardPieceInfo[] = []
+    const takeFrom = (src: BoardPieceInfo[]) => {
+      const copy = [...src]
+      while (chosen.length < count && copy.length > 0) {
+        const idx = Math.floor(rng() * copy.length)
+        chosen.push(copy.splice(idx, 1)[0])
+      }
+    }
+    takeFrom(preferred)
+    if (chosen.length < count) takeFrom(fallback)
+    return chosen
+  }
 
   // Try simulating 4-8 legal moves from current position so the new pattern is 100% legally reachable
   for (let attempt = 0; attempt < 12; attempt++) {
@@ -564,12 +582,7 @@ export function rerollDynamicTarget(
     })
 
     const candidates = movedPieces.length >= 1 ? movedPieces : simPieces
-    const chosen: BoardPieceInfo[] = []
-    const copy = [...candidates]
-    while (chosen.length < desiredCount && copy.length > 0) {
-      const idx = Math.floor(rng() * copy.length)
-      chosen.push(copy.splice(idx, 1)[0])
-    }
+    const chosen = pickNonExcludedFirst(candidates, desiredCount)
 
     const specs: TargetCellSpec[] = chosen.map((p) =>
       targetMode === 'lit-cells'
@@ -603,13 +616,21 @@ export function rerollDynamicTarget(
         })()
 
   if (legalForColor.length > 0) {
-    const move = legalForColor[Math.floor(rng() * legalForColor.length)]
+    const cleanMoves = legalForColor.filter((m) => !excludedSet.has(m.to))
+    const movePool = cleanMoves.length > 0 ? cleanMoves : legalForColor
+    const move = movePool[Math.floor(rng() * movePool.length)]
     const specs: TargetCellSpec[] = [
       targetMode === 'lit-cells'
         ? { square: move.to, color }
         : { square: move.to, piece: move.promotion ?? move.piece, color },
     ]
-    const extra = myPieces.filter((p) => p.square !== move.from).slice(0, Math.max(0, desiredCount - 1))
+    const remainingPool = myPieces.filter(
+      (p) => p.square !== move.from && p.square !== move.to
+    )
+    const extra = [
+      ...remainingPool.filter((p) => !excludedSet.has(p.square)),
+      ...remainingPool.filter((p) => excludedSet.has(p.square)),
+    ].slice(0, Math.max(0, desiredCount - 1))
     for (const p of extra) {
       specs.push(
         targetMode === 'lit-cells'
@@ -617,7 +638,43 @@ export function rerollDynamicTarget(
           : { square: p.square, piece: p.type, color }
       )
     }
-    return specs
+    if (
+      checkTargetFeasibility(chess, targetMode, specs, undefined, color).feasible &&
+      !evaluateTargetMatch(chess, '', targetMode, specs, color).isComplete
+    ) {
+      return specs
+    }
+  }
+
+  // Final guaranteed-unsolved fallback: pick a reachable non-occupied square for a surviving piece
+  const mySqSet = new Set<Square>(myPieces.map((p) => p.square))
+  const candidateOffsets: Array<[number, number]> = [
+    [1, 0], [-1, 0], [0, 1], [0, -1],
+    [1, 1], [1, -1], [-1, 1], [-1, -1],
+    [2, 1], [2, -1], [-2, 1], [-2, -1],
+  ]
+  for (const preferNonExcluded of [true, false]) {
+    for (const p of myPieces) {
+      for (const [df, dr] of candidateOffsets) {
+        const nf = p.file + df
+        const nr = p.rank + dr
+        if (nf < 0 || nf > 7 || nr < 1 || nr > 8) continue
+        const targetSq = `${FILES[nf]}${nr}` as Square
+        if (mySqSet.has(targetSq)) continue
+        if (preferNonExcluded && excludedSet.has(targetSq)) continue
+        const probe: TargetCellSpec =
+          targetMode === 'lit-cells'
+            ? { square: targetSq, color }
+            : { square: targetSq, piece: p.type, color }
+        const specs = [probe]
+        if (
+          checkTargetFeasibility(chess, targetMode, specs, undefined, color).feasible &&
+          !evaluateTargetMatch(chess, '', targetMode, specs, color).isComplete
+        ) {
+          return specs
+        }
+      }
+    }
   }
 
   return myPieces.slice(0, desiredCount).map((p) =>
@@ -673,8 +730,17 @@ export function resolveMatchOutcome(params: {
   targetMode: TargetMode
   turnCount: number
   maxTurns?: number
+  isThreefold?: boolean
 }): SabotageMatchOutcome {
-  const { chess, whiteState, blackState, targetMode, turnCount, maxTurns = 80 } = params
+  const {
+    chess,
+    whiteState,
+    blackState,
+    targetMode,
+    turnCount,
+    maxTurns = 80,
+    isThreefold,
+  } = params
 
   const wEval = evaluateTargetMatch(chess, '', targetMode, whiteState.targetSpecs, 'w')
   const bEval = evaluateTargetMatch(chess, '', targetMode, blackState.targetSpecs, 'b')
@@ -705,7 +771,7 @@ export function resolveMatchOutcome(params: {
 
   const isMate = chess.isCheckmate()
   const isStale = chess.isStalemate()
-  const isDraw = !isMate && !isStale && chess.isDraw()
+  const isDraw = !isMate && !isStale && (Boolean(isThreefold) || chess.isDraw())
   const isTurnLimit = turnCount >= maxTurns
 
   if (!isMate && !isStale && !isDraw && !isTurnLimit) {

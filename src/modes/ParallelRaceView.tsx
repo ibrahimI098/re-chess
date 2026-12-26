@@ -99,6 +99,8 @@ export function ParallelRaceView({
     details: string
   } | null>(null)
 
+  const [ruleResetNonce, setRuleResetNonce] = useState(0)
+
   const raceStartRef = useRef<number>(Date.now())
   const outcomeSettledRef = useRef<boolean>(false)
 
@@ -123,7 +125,19 @@ export function ParallelRaceView({
     [activeSeed, activePly, activeMode]
   )
 
-  const totalTargets = Math.max(1, puzzle.targetSpecs.length)
+  const totalTargets = useMemo(
+    () =>
+      Math.max(
+        1,
+        evaluateTargetMatch(
+          new Chess(),
+          puzzle.targetFen,
+          puzzle.targetMode,
+          puzzle.targetSpecs
+        ).totalCount
+      ),
+    [puzzle.targetFen, puzzle.targetMode, puzzle.targetSpecs]
+  )
 
   // Compute realistic AI pace scaled to parMoves, rule, and player Elo
   const aiRacePlan = useMemo(() => {
@@ -138,7 +152,7 @@ export function ParallelRaceView({
     return { totalFinishMs, targetMoves, tickMs }
   }, [puzzle.id, puzzle.parMoves, activeRule, profile.competitiveElo, totalTargets])
 
-  // Reset telemetry when puzzle/race restarts
+  // Reset telemetry when puzzle, target count, or active race rule changes
   useEffect(() => {
     clearConfetti()
     raceStartRef.current = Date.now()
@@ -147,7 +161,7 @@ export function ParallelRaceView({
     setAiProgress({ matched: 0, moves: 0, points: 0 })
     setWaitingForOpponent(false)
     setRaceOutcome(null)
-  }, [puzzle.id, totalTargets])
+  }, [puzzle.id, totalTargets, activeRule])
 
   // Simulated Sprinter progression scaled smoothly to parMoves & totalTargets
   useEffect(() => {
@@ -339,12 +353,13 @@ export function ParallelRaceView({
       const updated = await updateMultiplayerRoom(roomState.roomCode, (prev) => {
         const resetPlayers: MultiplayerRoomState['players'] = {}
         for (const [uid, p] of Object.entries(prev.players)) {
+          const { finishedMs: _omitFinishedMs, ...playerBase } = p
+          void _omitFinishedMs
           resetPlayers[uid] = {
-            ...p,
+            ...playerBase,
             matchedCount: 0,
             proximityPoints: 0,
             moves: 0,
-            finishedMs: undefined,
           }
         }
         return {
@@ -372,33 +387,38 @@ export function ParallelRaceView({
     }))
 
     if (opponentType === 'room' && roomState) {
-      void updateMultiplayerRoom(roomState.roomCode, (prev) => ({
-        ...prev,
-        players: {
-          ...prev.players,
-          [profile.uid]: {
-            uid: profile.uid,
-            name: profile.displayName,
-            elo: profile.competitiveElo,
-            equippedSkin: skinId,
-            matchedCount: ev.matchedCount,
-            totalCount: ev.totalCount,
-            proximityPoints: ev.proximityPoints,
-            moves: san.length,
-            finishedMs: prev.players[profile.uid]?.finishedMs,
+      void updateMultiplayerRoom(roomState.roomCode, (prev) => {
+        const prevFinishedMs = prev.players[profile.uid]?.finishedMs
+        return {
+          ...prev,
+          players: {
+            ...prev.players,
+            [profile.uid]: {
+              uid: profile.uid,
+              name: profile.displayName,
+              elo: profile.competitiveElo,
+              equippedSkin: skinId,
+              matchedCount: ev.matchedCount,
+              totalCount: ev.totalCount,
+              proximityPoints: ev.proximityPoints,
+              moves: san.length,
+              ...(prevFinishedMs !== undefined ? { finishedMs: prevFinishedMs } : {}),
+            },
           },
-        },
-      }))
+        }
+      })
     }
   }
 
   const handleYouSolved = (stats: { moves: number; elapsedMs: number }) => {
+    const actualElapsedMs = Math.max(200, Date.now() - raceStartRef.current)
     setYouState((prev) => ({
       ...prev,
       matched: totalTargets,
+      total: totalTargets,
       points: 1000,
       moves: stats.moves,
-      finishedMs: stats.elapsedMs,
+      finishedMs: actualElapsedMs,
     }))
 
     if (opponentType === 'room' && roomState) {
@@ -415,7 +435,7 @@ export function ParallelRaceView({
             totalCount: totalTargets,
             proximityPoints: 1000,
             moves: stats.moves,
-            finishedMs: stats.elapsedMs,
+            finishedMs: actualElapsedMs,
           },
         },
       }))
@@ -447,14 +467,14 @@ export function ParallelRaceView({
     let won = true
     if (activeRule === 'blitz') {
       const actualOppFinish = opponentType === 'room' ? liveOpponent?.finishedMs : aiProgress.finishedMs
-      if (actualOppFinish !== undefined && actualOppFinish < stats.elapsedMs) {
+      if (actualOppFinish !== undefined && actualOppFinish < actualElapsedMs) {
         won = false
       }
     } else {
       // Efficiency Golf: fewest moves wins, tie-broken by time
       if (oppMoves < stats.moves) {
         won = false
-      } else if (oppMoves === stats.moves && oppFinishedMs !== undefined && oppFinishedMs < stats.elapsedMs) {
+      } else if (oppMoves === stats.moves && oppFinishedMs !== undefined && oppFinishedMs < actualElapsedMs) {
         won = false
       }
     }
@@ -470,8 +490,8 @@ export function ParallelRaceView({
         headline: `You Beat ${oppName} in the 1v1 Parallel Race!`,
         details:
           activeRule === 'blitz'
-            ? `Solved in ${(stats.elapsedMs / 1000).toFixed(1)}s (${stats.moves} moves). +90 Coins & +10 Elo!`
-            : `Solved in ${stats.moves} moves (Par ${puzzle.parMoves}) vs ${oppName}’s ${oppMoves} moves in ${(stats.elapsedMs / 1000).toFixed(1)}s. +90 Coins & +10 Elo!`,
+            ? `Solved in ${(actualElapsedMs / 1000).toFixed(1)}s (${stats.moves} moves). +90 Coins & +10 Elo!`
+            : `Solved in ${stats.moves} moves (Par ${puzzle.parMoves}) vs ${oppName}’s ${oppMoves} moves in ${(actualElapsedMs / 1000).toFixed(1)}s. +90 Coins & +10 Elo!`,
       })
     } else {
       soundEffects.playDefeat()
@@ -483,16 +503,26 @@ export function ParallelRaceView({
             : `${oppName} Won on Efficiency!`,
         details:
           activeRule === 'blitz'
-            ? `Your time: ${(stats.elapsedMs / 1000).toFixed(1)}s vs ${oppName}’s ${((oppFinishedMs ?? stats.elapsedMs) / 1000).toFixed(1)}s.`
+            ? `Your time: ${(actualElapsedMs / 1000).toFixed(1)}s vs ${oppName}’s ${((oppFinishedMs ?? actualElapsedMs) / 1000).toFixed(1)}s.`
             : `Your moves: ${stats.moves} vs ${oppName}’s ${oppMoves} moves.`,
       })
     }
   }
 
-  // Live Lead / Lag Pace Delta pill calculation
+  // Live Lead / Lag Pace Delta pill calculation (normalized completion ratios)
   const oppMatched = opponentType === 'ai' ? aiProgress.matched : (liveOpponent?.matchedCount ?? 0)
+  const oppTotal =
+    opponentType === 'ai' ? totalTargets : Math.max(1, liveOpponent?.totalCount ?? totalTargets)
   const oppMovesLive = opponentType === 'ai' ? aiProgress.moves : (liveOpponent?.moves ?? 0)
-  const targetDelta = youState.matched - oppMatched
+  const youRatio = youState.matched / Math.max(1, youState.total)
+  const oppRatio = oppMatched / oppTotal
+  const ratioDelta = youRatio - oppRatio
+  const targetDelta =
+    Math.abs(ratioDelta) < 0.001
+      ? 0
+      : ratioDelta > 0
+        ? Math.max(1, Math.round(ratioDelta * totalTargets))
+        : -Math.max(1, Math.round(Math.abs(ratioDelta) * totalTargets))
 
   const paceDelta = useMemo(() => {
     if (raceOutcome) {
@@ -682,11 +712,14 @@ export function ParallelRaceView({
             <div className="inline-flex flex-wrap rounded-lg bg-[#21201d] p-0.5 border border-[#3d3b38]">
               <button
                 type="button"
+                disabled={Boolean(roomState)}
                 onClick={() => {
+                  if (activeRule === 'blitz') return
                   soundEffects.playUiClick()
                   setRaceRule('blitz')
+                  setRuleResetNonce((n) => n + 1)
                 }}
-                className={`inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                className={`inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer disabled:opacity-55 ${
                   activeRule === 'blitz' ? 'bg-[#81b64c] text-white' : 'text-stone-300'
                 }`}
               >
@@ -694,11 +727,14 @@ export function ParallelRaceView({
               </button>
               <button
                 type="button"
+                disabled={Boolean(roomState)}
                 onClick={() => {
+                  if (activeRule === 'efficiency') return
                   soundEffects.playUiClick()
                   setRaceRule('efficiency')
+                  setRuleResetNonce((n) => n + 1)
                 }}
-                className={`inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                className={`inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-md text-xs font-bold cursor-pointer disabled:opacity-55 ${
                   activeRule === 'efficiency' ? 'bg-[#81b64c] text-white' : 'text-stone-300'
                 }`}
               >
@@ -862,7 +898,9 @@ export function ParallelRaceView({
           <div className="w-full h-2.5 rounded-full bg-[#21201d] overflow-hidden">
             <div
               className="h-full bg-[#81b64c] transition-all duration-300"
-              style={{ width: `${Math.round((youState.matched / Math.max(1, youState.total)) * 100)}%` }}
+              style={{
+                width: `${Math.min(100, Math.round((youState.matched / Math.max(1, youState.total)) * 100))}%`,
+              }}
             />
           </div>
           <div className="text-[11px] text-stone-400">
@@ -907,7 +945,8 @@ export function ParallelRaceView({
                 <div
                   className="h-full bg-sky-400 transition-all duration-300"
                   style={{
-                    width: `${
+                    width: `${Math.min(
+                      100,
                       opponentType === 'ai'
                         ? Math.round((aiProgress.matched / totalTargets) * 100)
                         : liveOpponent
@@ -915,7 +954,7 @@ export function ParallelRaceView({
                               (liveOpponent.matchedCount / Math.max(1, liveOpponent.totalCount)) * 100
                             )
                           : 0
-                    }%`,
+                    )}%`,
                   }}
                 />
               </div>
@@ -1011,6 +1050,8 @@ export function ParallelRaceView({
         ghostOverlayDefault={profile.ghostOverlayDefault}
         onToggleGhostDefault={onToggleGhostDefault}
         hideHandHoldingHints={true}
+        lockTimerOnReset={true}
+        externalResetNonce={ruleResetNonce}
         suppressVictoryFx={true}
         modeLabel="1v1 Parallel Race"
         playerDisplayName={profile.displayName}

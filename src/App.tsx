@@ -199,19 +199,23 @@ export function App() {
   const soundMutedRef = useRef(profile.soundMuted)
   soundMutedRef.current = profile.soundMuted
 
-  // One-time global first-gesture WebAudio unlock for mobile Safari/Chrome
+  // Global first-gesture WebAudio unlock for mobile Safari/Chrome (stays armed until unmuted)
   useEffect(() => {
-    const handleFirstPointer = () => {
-      if (!soundMutedRef.current) {
-        soundEffects.unlockAudio()
-        ambientSoundscapes.unlockAudio()
-      }
-      window.removeEventListener('pointerdown', handleFirstPointer)
+    const removeUnlockListeners = () => {
+      window.removeEventListener('pointerdown', handleFirstGesture)
+      window.removeEventListener('touchend', handleFirstGesture)
+      window.removeEventListener('keydown', handleFirstGesture)
     }
-    window.addEventListener('pointerdown', handleFirstPointer, { passive: true })
-    return () => {
-      window.removeEventListener('pointerdown', handleFirstPointer)
+    const handleFirstGesture = () => {
+      if (soundMutedRef.current) return
+      soundEffects.unlockAudio()
+      ambientSoundscapes.unlockAudio()
+      removeUnlockListeners()
     }
+    window.addEventListener('pointerdown', handleFirstGesture, { passive: true })
+    window.addEventListener('touchend', handleFirstGesture, { passive: true })
+    window.addEventListener('keydown', handleFirstGesture)
+    return removeUnlockListeners
   }, [])
 
   // Dismiss mobile Modes bottom sheet on Escape key
@@ -219,6 +223,8 @@ export function App() {
     if (!modesDrawerOpen) return
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
         setModesDrawerOpen(false)
       }
     }
@@ -260,10 +266,32 @@ export function App() {
     return 240
   }, [profile.storyStars])
 
-  const todayLocalKey = (() => {
+  const computeLocalDateKey = () => {
     const d = new Date()
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-  })()
+  }
+
+  const [todayLocalKey, setTodayLocalKey] = useState<string>(computeLocalDateKey)
+
+  useEffect(() => {
+    const syncDateKey = () => {
+      const next = computeLocalDateKey()
+      setTodayLocalKey((prev) => (prev === next ? prev : next))
+    }
+    const timer = window.setInterval(syncDateKey, 60_000)
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncDateKey()
+      }
+    }
+    window.addEventListener('focus', syncDateKey)
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', syncDateKey)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [])
 
   const solvedDailyTodayCount = useMemo(() => {
     const uniqueToday = new Set(
@@ -418,7 +446,7 @@ export function App() {
       </aside>
 
       {/* Main Content Shell */}
-      <div className="relative z-10 flex-1 lg:pl-60 flex flex-col min-w-0">
+      <div className="relative flex-1 lg:pl-60 flex flex-col min-w-0">
         {/* Compact Single-Row Top Bar */}
         <header className="sticky top-0 z-[45] border-b border-[#3d3b38]">
           <div
@@ -692,7 +720,7 @@ export function App() {
                         {profile.competitiveElo}
                       </div>
                       <div className="text-[10px] text-stone-400 truncate tabular-nums">
-                        {profile.puzzlesSolved} boards solved
+                        {profile.puzzlesSolved} {profile.puzzlesSolved === 1 ? 'board' : 'boards'} solved
                       </div>
                     </button>
                     <button
@@ -720,7 +748,11 @@ export function App() {
                         {profile.coins}c
                       </div>
                       <div className="text-[10px] text-stone-400 tabular-nums">
-                        {profile.unlockedSkins.length + profile.unlockedBoards.length} items owned
+                        {profile.unlockedSkins.length +
+                          profile.unlockedBoards.length +
+                          profile.unlockedVfx.length +
+                          profile.unlockedEnvironments.length}{' '}
+                        items owned
                       </div>
                     </button>
                   </div>
@@ -792,7 +824,7 @@ export function App() {
                         icon: GraduationCap,
                         color: 'text-sky-400',
                         title: 'Zero-to-Chess Academy',
-                        desc: '8 friendly interactive lessons with Coach Clara from knight hops to castling.',
+                        desc: '8 friendly interactive lessons with Coach Daniel from knight hops to castling.',
                       },
                       {
                         tab: 'sensei' as AppTab,
@@ -834,7 +866,7 @@ export function App() {
                         icon: Users,
                         color: 'text-emerald-400',
                         title: '2P Co-op (Mentor & Silent)',
-                        desc: 'Team up with Aria & Sam via guidance arrows or pure Silent Telepathy.',
+                        desc: 'Team up with GM Mark & Sam via guidance arrows or pure Silent Telepathy.',
                       },
                       {
                         tab: 'royale' as AppTab,
@@ -1092,6 +1124,9 @@ export function App() {
               onToggleUpvote={toggleUpvoteBlueprint}
               onDeleteBlueprint={deleteCustomBlueprint}
               onPuzzleSolved={recordPuzzleSolved}
+              architectTitle={equippedTitleLabel}
+              onRecordPersonalBest={recordPersonalBest}
+              onFlowStreak={recordFlowStreak}
             />
           )}
 

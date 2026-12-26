@@ -1,6 +1,6 @@
 import { Chess, type PieceSymbol, type Square } from 'chess.js'
 import { CheckCircle2, Circle, Eye, EyeOff, FileText, Search, Sparkles } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { CharacterPortrait } from '../components/CharacterPortrait'
 import { DualBoardArena } from '../components/DualBoardArena'
 import { getCharacter, pickCharacterLine } from '../data/characters'
@@ -100,8 +100,8 @@ export const DETECTIVE_CASES: DetectiveCaseSpec[] = [
     title: 'Case #7 · Smith-Morra Tunnel',
     lineId: 'w7-smith-morra',
     plyCount: 12,
-    crimeSummary: '4 captures cleared the c-file completely, landing a White Knight on c3.',
-    expectedCaptures: 4,
+    crimeSummary: '3 captures cleared the c-file completely, landing a White Knight on c3.',
+    expectedCaptures: 3,
     keySquare: 'c3',
     keyPiece: 'n',
     reward: 135,
@@ -199,8 +199,10 @@ export function DetectiveModeView({
   const [liveChess, setLiveChess] = useState<Chess>(() => new Chess())
   const [liveSan, setLiveSan] = useState<string[]>([])
   const [solvedCaseId, setSolvedCaseId] = useState<string | null>(null)
+  const [lastSolveEffectiveMoves, setLastSolveEffectiveMoves] = useState<number | null>(null)
   const [blindfoldSolvedIds, setBlindfoldSolvedIds] = useState<string[]>([])
   const [newPbKey, setNewPbKey] = useState<string | null>(null)
+  const pureBlindfoldRef = useRef<boolean>(false)
 
   const inspectorNoir = getCharacter('inspector-noir')
   const activeCase = DETECTIVE_CASES[activeIdx]
@@ -225,11 +227,15 @@ export function DetectiveModeView({
     liveKeyPiece?.type === activeCase.keyPiece &&
     (!expectedKeyColor || liveKeyPiece.color === expectedKeyColor)
 
-  const withinBudget = liveSan.length <= puzzle.parMoves
+  const effectiveMovesForBudget =
+    isSolvedThisRun && lastSolveEffectiveMoves !== null
+      ? lastSolveEffectiveMoves
+      : liveSan.length
+  const withinBudget = effectiveMovesForBudget <= puzzle.parMoves
   const budgetSolvedOk = isSolvedThisRun && withinBudget
-  const overBudget = liveSan.length > puzzle.parMoves
+  const overBudget = effectiveMovesForBudget > puzzle.parMoves
   const allCluesVerified =
-    liveSan.length > 0 &&
+    isSolvedThisRun &&
     withinBudget &&
     capturesObserved === activeCase.expectedCaptures &&
     keyOccupied
@@ -254,10 +260,10 @@ export function DetectiveModeView({
         : pickCharacterLine(inspectorNoir, 'onEncouragement', activeCase.id)
 
   const moveBudgetLabel = budgetSolvedOk
-    ? `Move Budget: Cleared (${liveSan.length} / ${puzzle.parMoves} moves)`
+    ? `Move Budget: Cleared (${effectiveMovesForBudget} / ${puzzle.parMoves} moves)`
     : overBudget
-      ? `Move Budget: Over Par (${liveSan.length} / ${puzzle.parMoves} moves)`
-      : `Move Budget: In Progress (${liveSan.length} / ${puzzle.parMoves} moves)`
+      ? `Move Budget: Over Par (${effectiveMovesForBudget} / ${puzzle.parMoves} moves)`
+      : `Move Budget: In Progress (${effectiveMovesForBudget} / ${puzzle.parMoves} moves)`
 
   const cluePanel = (
     <div
@@ -307,7 +313,9 @@ export function DetectiveModeView({
           <span>
             {earnedBlindfoldSleuth
               ? '★ Blindfold Sleuth Bonus Earned (+25% Prestige!)'
-              : 'Mystery Blindfold Active — Solve hidden to earn Blindfold Sleuth Bonus!'}
+              : pureBlindfoldRef.current
+                ? 'Mystery Blindfold Active — Solve hidden to earn Blindfold Sleuth Bonus!'
+                : 'Blindfold enabled mid-attempt — Reset with Blindfold ON for Sleuth prestige!'}
           </span>
         </div>
       )}
@@ -387,7 +395,15 @@ export function DetectiveModeView({
             <button
               type="button"
               data-testid="detective-blindfold-toggle"
-              onClick={() => setBlindfoldTarget((v) => !v)}
+              onClick={() => {
+                const next = !blindfoldTarget
+                setBlindfoldTarget(next)
+                if (!next) {
+                  pureBlindfoldRef.current = false
+                } else if (liveSan.length === 0) {
+                  pureBlindfoldRef.current = true
+                }
+              }}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] rounded-lg border text-xs font-semibold cursor-pointer ${
                 blindfoldTarget
                   ? 'bg-amber-500/15 border-amber-400/50 text-amber-200'
@@ -414,6 +430,8 @@ export function DetectiveModeView({
                 title={c.title}
                 onClick={() => {
                   setSolvedCaseId(null)
+                  setLastSolveEffectiveMoves(null)
+                  pureBlindfoldRef.current = blindfoldTarget
                   setActiveIdx(idx)
                 }}
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] rounded-lg border text-xs font-semibold transition cursor-pointer ${
@@ -456,7 +474,7 @@ export function DetectiveModeView({
                   : 'bg-[#21201d] border-[#3d3b38] text-stone-300'
             }`}
           >
-            Moves {liveSan.length}/{puzzle.parMoves}
+            Moves {effectiveMovesForBudget}/{puzzle.parMoves}
           </span>
           <span
             className={`px-2 py-0.5 rounded-md border ${
@@ -498,7 +516,7 @@ export function DetectiveModeView({
         onFlowStreak={onFlowStreak}
         hideTargetBoard={blindfoldTarget}
         extraSolveBadge={
-          blindfoldTarget
+          earnedBlindfoldSleuth
             ? '★ Blindfold Sleuth Bonus · Case Closed!'
             : allCluesVerified
               ? 'Master Detective · All 3 Clues Verified!'
@@ -508,10 +526,18 @@ export function DetectiveModeView({
         onStateChange={(c, s) => {
           setLiveChess(c)
           setLiveSan(s)
+          if (s.length === 0) {
+            setSolvedCaseId(null)
+            setLastSolveEffectiveMoves(null)
+            pureBlindfoldRef.current = blindfoldTarget
+          } else if (!blindfoldTarget) {
+            pureBlindfoldRef.current = false
+          }
         }}
         onSolved={(stats) => {
           setSolvedCaseId(activeCase.id)
-          if (blindfoldTarget) {
+          setLastSolveEffectiveMoves(stats.moves)
+          if (blindfoldTarget && pureBlindfoldRef.current) {
             setBlindfoldSolvedIds((prev) =>
               prev.includes(activeCase.id) ? prev : [...prev, activeCase.id]
             )
@@ -531,6 +557,8 @@ export function DetectiveModeView({
         showPlayNextButton={activeIdx < DETECTIVE_CASES.length - 1}
         onPlayNext={() => {
           setSolvedCaseId(null)
+          setLastSolveEffectiveMoves(null)
+          pureBlindfoldRef.current = blindfoldTarget
           setActiveIdx((i) => Math.min(DETECTIVE_CASES.length - 1, i + 1))
         }}
         playNextLabel="Next Case File"
