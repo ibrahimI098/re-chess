@@ -13,7 +13,7 @@ import {
   Trophy,
   Users,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { DualBoardArena } from '../components/DualBoardArena'
 import { generateBlueprint } from '../engine/blueprintGenerator'
@@ -30,6 +30,95 @@ import type {
 } from '../types/game'
 import { clearConfetti, fireConfetti } from '../utils/celebration'
 import { haptics } from '../utils/haptics'
+
+interface RoyaleRoundClockProps {
+  roundKey: string
+  roundStartMsRef: MutableRefObject<number>
+  roundDurationSec: number
+  aiCompletionTimesMs: number[]
+  totalAiCount: number
+  onTimeout: () => void
+}
+
+const RoyaleRoundClock = memo(function RoyaleRoundClock({
+  roundKey,
+  roundStartMsRef,
+  roundDurationSec,
+  aiCompletionTimesMs,
+  totalAiCount,
+  onTimeout,
+}: RoyaleRoundClockProps) {
+  const onTimeoutRef = useRef(onTimeout)
+  onTimeoutRef.current = onTimeout
+  const aiCompletionTimesRef = useRef(aiCompletionTimesMs)
+  aiCompletionTimesRef.current = aiCompletionTimesMs
+
+  const [clockState, setClockState] = useState<{
+    remainingSec: number
+    finishedCount: number
+  }>(() => ({
+    remainingSec: roundDurationSec,
+    finishedCount: 0,
+  }))
+
+  useEffect(() => {
+    setClockState({ remainingSec: roundDurationSec, finishedCount: 0 })
+    let lastTickedSec = -1
+
+    const interval = window.setInterval(() => {
+      const elapsed = Date.now() - roundStartMsRef.current
+      const remainingSec = Math.max(0, Math.ceil((roundDurationSec * 1000 - elapsed) / 1000))
+
+      let finishedCount = 0
+      const times = aiCompletionTimesRef.current
+      for (let i = 0; i < times.length; i++) {
+        if (times[i] <= elapsed) finishedCount++
+      }
+
+      setClockState((prev) =>
+        prev.remainingSec === remainingSec && prev.finishedCount === finishedCount
+          ? prev
+          : { remainingSec, finishedCount }
+      )
+
+      if (remainingSec > 0 && remainingSec <= 5 && remainingSec !== lastTickedSec) {
+        lastTickedSec = remainingSec
+        soundEffects.playCountdownTick()
+      }
+
+      if (remainingSec <= 0) {
+        window.clearInterval(interval)
+        onTimeoutRef.current()
+      }
+    }, 500)
+
+    return () => window.clearInterval(interval)
+  }, [roundKey, roundDurationSec, roundStartMsRef])
+
+  const timerUrgent = clockState.remainingSec <= 10
+
+  return (
+    <>
+      <span
+        data-testid="royale-round-timer"
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold border tabular-nums ${
+          timerUrgent
+            ? 'bg-rose-500/20 border-rose-400/60 text-rose-300 animate-pulse'
+            : 'bg-[#21201d] border-[#3d3b38] text-amber-300'
+        }`}
+      >
+        <Clock className="w-3 h-3" />
+        {clockState.remainingSec}s left
+      </span>
+      <span
+        data-testid="royale-contenders-finished"
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] font-mono text-sky-300 tabular-nums"
+      >
+        Contenders Finished: {clockState.finishedCount} / {totalAiCount}
+      </span>
+    </>
+  )
+})
 
 interface TournamentRoyaleViewProps {
   profile: PlayerProfile
@@ -130,9 +219,8 @@ export function TournamentRoyaleView({
   const userCurrentEvalRef = useRef(userCurrentEval)
   userCurrentEvalRef.current = userCurrentEval
 
-  // Round Countdown & Live Contender Ticker State
+  // Round Start & Resolution Guards (isolated from sub-second React re-renders)
   const roundStartMsRef = useRef<number>(Date.now())
-  const [roundElapsedMs, setRoundElapsedMs] = useState(0)
   const roundResolvedRef = useRef(false)
 
   const cutoffs = useMemo(
@@ -276,37 +364,26 @@ export function TournamentRoyaleView({
     [contenders, cutoffs, currentRound, roundAiSimRows, totalRounds, onTournamentWon, onAwardRoundCoins]
   )
 
-  // Live Round Countdown Timer (ticks every 500ms, countdown audio on final 5s, auto-submit on 0)
+  const aiCompletionTimesMs = useMemo(
+    () => roundAiSimRows.filter((r) => r.completed).map((r) => r.elapsedMs),
+    [roundAiSimRows]
+  )
+
+  const handleRoundTimeout = useCallback(() => {
+    resolveCurrentRound({
+      completed: false,
+      proximityPoints: userCurrentEvalRef.current.points,
+      moves: Math.max(1, userCurrentEvalRef.current.moves),
+      elapsedMs: roundDurationSec * 1000,
+    })
+  }, [resolveCurrentRound, roundDurationSec])
+
+  // Reset round start timestamp & resolution guard whenever a new playing round begins
   useEffect(() => {
     if (phase !== 'playing') return
     roundStartMsRef.current = Date.now()
     roundResolvedRef.current = false
-    setRoundElapsedMs(0)
-
-    let lastTickedSec = -1
-    const interval = window.setInterval(() => {
-      const elapsed = Date.now() - roundStartMsRef.current
-      setRoundElapsedMs(elapsed)
-      const remainingSec = Math.max(0, Math.ceil((roundDurationSec * 1000 - elapsed) / 1000))
-
-      if (remainingSec > 0 && remainingSec <= 5 && remainingSec !== lastTickedSec) {
-        lastTickedSec = remainingSec
-        soundEffects.playCountdownTick()
-      }
-
-      if (remainingSec <= 0) {
-        window.clearInterval(interval)
-        resolveCurrentRound({
-          completed: false,
-          proximityPoints: userCurrentEvalRef.current.points,
-          moves: Math.max(1, userCurrentEvalRef.current.moves),
-          elapsedMs: roundDurationSec * 1000,
-        })
-      }
-    }, 500)
-
-    return () => window.clearInterval(interval)
-  }, [phase, tournamentId, currentRound, roundDurationSec, resolveCurrentRound])
+  }, [phase, tournamentId, currentRound])
 
   const handleLaunchTournament = () => {
     clearConfetti()
@@ -329,6 +406,8 @@ export function TournamentRoyaleView({
       },
       ...seededAi,
     ]
+    roundStartMsRef.current = Date.now()
+    roundResolvedRef.current = false
     setTournamentId((n) => n + 1)
     setContenders(all)
     setCurrentRound(1)
@@ -338,7 +417,7 @@ export function TournamentRoyaleView({
     setPhase('playing')
   }
 
-  // Projected Final Cutoff Zone Standing Calculation (consistent with Lock In Score Early)
+  // Projected Final Cutoff Zone Standing Calculation (decoupled from sub-second clock ticks)
   const advanceCount = cutoffs[currentRound - 1] ?? 1
   const liveCutoffStatus = useMemo(() => {
     const projectedEntries: Array<{
@@ -361,7 +440,7 @@ export function TournamentRoyaleView({
       completed: false,
       points: userCurrentEval.points,
       moves: hasStarted ? Math.max(1, userCurrentEval.moves) : Number.MAX_SAFE_INTEGER,
-      elapsedMs: Math.max(500, roundElapsedMs),
+      elapsedMs: Math.max(500, Date.now() - roundStartMsRef.current),
     })
 
     projectedEntries.sort((a, b) => {
@@ -381,7 +460,33 @@ export function TournamentRoyaleView({
     const pointsGap = Math.max(0, cutoffPoints - userCurrentEval.points)
 
     return { liveRank, isSafe, isBubble, pointsGap, cutoffPoints, cutoffNeedsCompletion }
-  }, [roundAiSimRows, roundElapsedMs, userCurrentEval.points, userCurrentEval.moves, advanceCount])
+  }, [roundAiSimRows, userCurrentEval.points, userCurrentEval.moves, advanceCount])
+
+  const handleArenaStateChange = useCallback(
+    (c: Chess, san: string[]) => {
+      const ev = evaluateTargetMatch(
+        c,
+        roundPuzzle.targetFen,
+        roundPuzzle.targetMode,
+        roundPuzzle.targetSpecs
+      )
+      setUserCurrentEval({ points: ev.proximityPoints, moves: san.length })
+    },
+    [roundPuzzle.targetFen, roundPuzzle.targetMode, roundPuzzle.targetSpecs]
+  )
+
+  const handleArenaSolved = useCallback(
+    (stats: { moves: number }) => {
+      const actualElapsedMs = Math.max(500, Date.now() - roundStartMsRef.current)
+      resolveCurrentRound({
+        completed: true,
+        proximityPoints: 1000,
+        moves: stats.moves,
+        elapsedMs: actualElapsedMs,
+      })
+    },
+    [resolveCurrentRound]
+  )
 
   if (phase === 'lobby') {
     return (
@@ -601,6 +706,8 @@ export function TournamentRoyaleView({
                   type="button"
                   onClick={() => {
                     soundEffects.playUiClick()
+                    roundStartMsRef.current = Date.now()
+                    roundResolvedRef.current = false
                     setCurrentRound((r) => r + 1)
                     setUserCurrentEval({ points: 0, moves: 0 })
                     setPhase('playing')
@@ -753,11 +860,6 @@ export function TournamentRoyaleView({
 
   // Active Playing Round
   const aliveCount = contenders.filter((c) => c.alive).length
-  const remainingSec = Math.max(0, Math.ceil((roundDurationSec * 1000 - roundElapsedMs) / 1000))
-  const contendersFinishedCount = roundAiSimRows.filter(
-    (r) => r.completed && r.elapsedMs <= roundElapsedMs
-  ).length
-  const timerUrgent = remainingSec <= 10
 
   return (
     <div className="space-y-4">
@@ -778,23 +880,14 @@ export function TournamentRoyaleView({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span
-                data-testid="royale-round-timer"
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold border tabular-nums ${
-                  timerUrgent
-                    ? 'bg-rose-500/20 border-rose-400/60 text-rose-300 animate-pulse'
-                    : 'bg-[#21201d] border-[#3d3b38] text-amber-300'
-                }`}
-              >
-                <Clock className="w-3 h-3" />
-                {remainingSec}s left
-              </span>
-              <span
-                data-testid="royale-contenders-finished"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] font-mono text-sky-300 tabular-nums"
-              >
-                Contenders Finished: {contendersFinishedCount} / {Math.max(1, aliveCount - 1)}
-              </span>
+              <RoyaleRoundClock
+                roundKey={`${tournamentId}-${currentRound}`}
+                roundStartMsRef={roundStartMsRef}
+                roundDurationSec={roundDurationSec}
+                aiCompletionTimesMs={aiCompletionTimesMs}
+                totalAiCount={Math.max(1, aliveCount - 1)}
+                onTimeout={handleRoundTimeout}
+              />
 
               {/* Projected Final Cutoff Badge */}
               <span
@@ -886,24 +979,8 @@ export function TournamentRoyaleView({
         modeLabel="Royale Cup"
         playerDisplayName={profile.displayName}
         coinReward={0}
-        onStateChange={(c: Chess, san: string[]) => {
-          const ev = evaluateTargetMatch(
-            c,
-            roundPuzzle.targetFen,
-            roundPuzzle.targetMode,
-            roundPuzzle.targetSpecs
-          )
-          setUserCurrentEval({ points: ev.proximityPoints, moves: san.length })
-        }}
-        onSolved={(stats) => {
-          const actualElapsedMs = Math.max(500, Date.now() - roundStartMsRef.current)
-          resolveCurrentRound({
-            completed: true,
-            proximityPoints: 1000,
-            moves: stats.moves,
-            elapsedMs: actualElapsedMs,
-          })
-        }}
+        onStateChange={handleArenaStateChange}
+        onSolved={handleArenaSolved}
       />
     </div>
   )

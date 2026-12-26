@@ -22,7 +22,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { getBoardTheme } from '../config/cosmetics'
 import {
@@ -52,6 +52,7 @@ import type {
 } from '../types/game'
 import { clearConfetti, fireConfetti } from '../utils/celebration'
 import { encodeChallengeUrl } from '../utils/challengeUrl'
+import { copyTextSafely } from '../utils/clipboard'
 import { haptics } from '../utils/haptics'
 import {
   buildWordleShareText,
@@ -63,8 +64,116 @@ import { CapturedPiecesStrip } from './CapturedPiecesStrip'
 import { ChessBoardView } from './ChessBoardView'
 import { ViewModeToggle } from './ViewModeToggle'
 
-const BOARD_COLUMN_2D = 'w-full max-w-[min(660px,calc(100vh-11rem))]'
+const BOARD_COLUMN_2D = 'w-full max-w-[min(660px,calc(100dvh-11rem))]'
 const BOARD_COLUMN_3D = 'w-full max-w-[780px]'
+
+/**
+ * Isolated 4Hz timer display so DualBoardArena and its 2D/3D boards experience
+ * zero React reconciliations per second between moves.
+ */
+const LiveElapsedClock = memo(function LiveElapsedClock({
+  startTimeRef,
+  running,
+  resetNonce,
+  frozenMs,
+}: {
+  startTimeRef: RefObject<number>
+  running: boolean
+  resetNonce: number
+  frozenMs: number | null
+}) {
+  const [liveMs, setLiveMs] = useState(0)
+
+  useEffect(() => {
+    setLiveMs(0)
+  }, [resetNonce])
+
+  useEffect(() => {
+    if (!running) return
+    const timer = window.setInterval(() => {
+      setLiveMs(Math.max(0, Date.now() - startTimeRef.current))
+    }, 250)
+    return () => window.clearInterval(timer)
+  }, [running, startTimeRef, resetNonce])
+
+  const displayMs = frozenMs !== null ? frozenMs : liveMs
+
+  return (
+    <div className="inline-flex items-center gap-1 min-h-[36px] px-2 py-1 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-mono tabular-nums text-stone-200">
+      <Clock className="w-3.5 h-3.5 text-stone-400" />
+      <span>{(displayMs / 1000).toFixed(1)}s</span>
+    </div>
+  )
+})
+
+/**
+ * Isolated ghost progress bar that only runs a 250ms timer when an incoming ghost
+ * challenge is active, preventing parent board re-renders.
+ */
+const GhostRaceStatusBar = memo(function GhostRaceStatusBar({
+  challenge,
+  startTimeRef,
+  running,
+  resetNonce,
+  solved,
+}: {
+  challenge: GhostChallengePayload
+  startTimeRef: RefObject<number>
+  running: boolean
+  resetNonce: number
+  solved: boolean
+}) {
+  const [progressCount, setProgressCount] = useState(0)
+  const [finishedMs, setFinishedMs] = useState<number | null>(null)
+
+  useEffect(() => {
+    setProgressCount(0)
+    setFinishedMs(null)
+  }, [challenge, resetNonce])
+
+  useEffect(() => {
+    const total = challenge.ghostMoves.length
+    if (!running || total === 0) return
+
+    const updateProgress = () => {
+      const elapsed = Date.now() - startTimeRef.current
+      let count = 0
+      for (const gm of challenge.ghostMoves) {
+        if (elapsed >= gm.ms) count++
+      }
+      setProgressCount((prev) => (prev === count ? prev : count))
+      if (count >= total) {
+        const lastMs = challenge.ghostMoves[total - 1].ms
+        setFinishedMs((prev) => (prev === null ? lastMs : prev))
+      }
+    }
+
+    updateProgress()
+    const timer = window.setInterval(updateProgress, 250)
+    return () => window.clearInterval(timer)
+  }, [challenge, running, startTimeRef, resetNonce])
+
+  return (
+    <div className="rounded-xl bg-fuchsia-950/45 border border-fuchsia-500/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div className="flex items-center gap-2 font-semibold text-fuchsia-200">
+        <Swords className="w-4 h-4 text-fuchsia-400" />
+        <span>
+          Racing Ghost: <strong>{challenge.creatorName}</strong>
+        </span>
+      </div>
+      <div className="flex items-center gap-3 font-mono tabular-nums text-fuchsia-200">
+        <span>
+          Ghost Progress: {progressCount} / {challenge.ghostMoves.length} moves
+        </span>
+        {finishedMs !== null && !solved && (
+          <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
+            Ghost Finished in {(finishedMs / 1000).toFixed(1)}s!
+          </span>
+        )}
+      </div>
+    </div>
+  )
+})
 
 const PERFECT_PRAISE = [
   'Flawless on Par — not a single wasted step.',
@@ -178,7 +287,7 @@ interface DualBoardArenaProps {
   lockTimerOnReset?: boolean
 }
 
-export function DualBoardArena({
+export const DualBoardArena = memo(function DualBoardArena({
   puzzle,
   skinId,
   opponentSkinId,
@@ -242,6 +351,7 @@ export function DualBoardArena({
   const startTimeRef = useRef<number>(Date.now())
   const settledRef = useRef<boolean>(false)
   const aiReplyTimerRef = useRef<number | null>(null)
+  const feedbackTimerRef = useRef<number | null>(null)
   const moveListRef = useRef<HTMLDivElement | null>(null)
   const outcomeBannerRef = useRef<HTMLDivElement | null>(null)
   const shortcutRef = useRef<{
@@ -255,7 +365,8 @@ export function DualBoardArena({
     rewind: () => void
     playNext: () => void
   } | null>(null)
-  const [elapsedMs, setElapsedMs] = useState(0)
+  const [finalElapsedMs, setFinalElapsedMs] = useState<number | null>(null)
+  const [clockResetNonce, setClockResetNonce] = useState(0)
   const [solved, setSolved] = useState(false)
   const [failed, setFailed] = useState<{ headline: string; explanation: string } | null>(null)
   const [earnedCoinsOnSolve, setEarnedCoinsOnSolve] = useState(0)
@@ -266,9 +377,6 @@ export function DualBoardArena({
   const [replayIndex, setReplayIndex] = useState<number | null>(null)
   const [replayPlaying, setReplayPlaying] = useState(false)
 
-  const [ghostProgressCount, setGhostProgressCount] = useState(0)
-  const [ghostFinishedMs, setGhostFinishedMs] = useState<number | null>(null)
-
   const effectiveGhostOverlay = lockGhostOverlay ? false : showGhostOverlay
   const boardSurface = getBoardTheme(boardThemeId).surface
 
@@ -277,11 +385,26 @@ export function DualBoardArena({
     [puzzle, singleSideColor]
   )
 
+  const scheduleFeedbackClear = (durationMs: number) => {
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current)
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      feedbackTimerRef.current = null
+      setCopiedType(null)
+      setShareFeedback(null)
+    }, durationMs)
+  }
+
   useEffect(() => {
     clearConfetti()
     if (aiReplyTimerRef.current !== null) {
       window.clearTimeout(aiReplyTimerRef.current)
       aiReplyTimerRef.current = null
+    }
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current)
+      feedbackTimerRef.current = null
     }
     settledRef.current = false
     const startFen = customBoardPositionFen ?? new Chess().fen()
@@ -295,7 +418,7 @@ export function DualBoardArena({
     setNudge(initialCoachingBanner ?? null)
     setActiveHint(null)
     setRewindsUsed(0)
-    setElapsedMs(0)
+    setFinalElapsedMs(null)
     setSolved(false)
     setFailed(null)
     setEarnedCoinsOnSolve(0)
@@ -305,14 +428,13 @@ export function DualBoardArena({
     setStrategyExpanded(false)
     setReplayIndex(null)
     setReplayPlaying(false)
-    setGhostProgressCount(0)
-    setGhostFinishedMs(null)
     if (lockGhostOverlay) {
       setShowGhostOverlay(false)
     } else if (initialGhostOverlay !== undefined) {
       setShowGhostOverlay(initialGhostOverlay)
     }
     startTimeRef.current = Date.now()
+    setClockResetNonce((n) => n + 1)
     onStateChange?.(new Chess(startFen), [])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [puzzle.id, initialCoachingBanner, incomingGhostChallenge, externalResetNonce, customBoardPositionFen, singleSideColor])
@@ -360,16 +482,11 @@ export function DualBoardArena({
       if (aiReplyTimerRef.current !== null) {
         window.clearTimeout(aiReplyTimerRef.current)
       }
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current)
+      }
     }
   }, [])
-
-  useEffect(() => {
-    if (solved || failed) return
-    const timer = window.setInterval(() => {
-      setElapsedMs(Date.now() - startTimeRef.current)
-    }, 250)
-    return () => window.clearInterval(timer)
-  }, [solved, failed])
 
   useEffect(() => {
     if (solved || failed) {
@@ -379,21 +496,6 @@ export function DualBoardArena({
       })
     }
   }, [solved, failed])
-
-  useEffect(() => {
-    if (!incomingGhostChallenge) return
-    const total = incomingGhostChallenge.ghostMoves.length
-    if (total === 0) return
-
-    let count = 0
-    for (const gm of incomingGhostChallenge.ghostMoves) {
-      if (elapsedMs >= gm.ms) count++
-    }
-    setGhostProgressCount(count)
-    if (count >= total && ghostFinishedMs === null) {
-      setGhostFinishedMs(incomingGhostChallenge.ghostMoves[total - 1].ms)
-    }
-  }, [elapsedMs, incomingGhostChallenge, ghostFinishedMs])
 
   useEffect(() => {
     if (!replayPlaying || replayIndex === null) return
@@ -560,7 +662,7 @@ export function DualBoardArena({
 
       setEarnedCoinsOnSolve(coinReward)
       setSolved(true)
-      setElapsedMs(nowElapsed)
+      setFinalElapsedMs(nowElapsed)
       if (!suppressVictoryFx) {
         soundEffects.playVictory()
         haptics.victory()
@@ -587,6 +689,7 @@ export function DualBoardArena({
     if (!singleSideColor && enforceSoloStakes) {
       if (nextChess.isGameOver()) {
         settledRef.current = true
+        setFinalElapsedMs(nowElapsed)
         soundEffects.playDefeat()
         setFailed({
           headline: nextChess.isCheckmate() ? 'Checkmate on Board' : 'Game Over Before Blueprint',
@@ -605,6 +708,7 @@ export function DualBoardArena({
       )
       if (!soloFeasibility.feasible) {
         settledRef.current = true
+        setFinalElapsedMs(nowElapsed)
         soundEffects.playDefeat()
         setFailed({
           headline: 'Formation Broken!',
@@ -617,6 +721,7 @@ export function DualBoardArena({
       const soloEffAfter = newSanHistory.length + rewindsUsed * 2
       if (moveBudget && soloEffAfter >= moveBudget) {
         settledRef.current = true
+        setFinalElapsedMs(nowElapsed)
         soundEffects.playDefeat()
         setFailed({
           headline: 'Out of Moves!',
@@ -643,6 +748,7 @@ export function DualBoardArena({
       })
       if (outcome.status === 'failed') {
         settledRef.current = true
+        setFinalElapsedMs(nowElapsed)
         setFailed({ headline: outcome.headline, explanation: outcome.explanation })
         soundEffects.playDefeat()
         setNudge(null)
@@ -894,7 +1000,8 @@ export function DualBoardArena({
     if (!lockTimerOnReset) {
       setRewindsUsed(0)
       startTimeRef.current = Date.now()
-      setElapsedMs(0)
+      setFinalElapsedMs(null)
+      setClockResetNonce((n) => n + 1)
     }
     setSolved(false)
     setFailed(null)
@@ -904,8 +1011,6 @@ export function DualBoardArena({
     setShareFeedback(null)
     setReplayIndex(null)
     setReplayPlaying(false)
-    setGhostProgressCount(0)
-    setGhostFinishedMs(null)
     if (lockGhostOverlay) {
       setShowGhostOverlay(false)
     } else if (initialGhostOverlay !== undefined) {
@@ -931,6 +1036,7 @@ export function DualBoardArena({
   const buildShareCardParams = (): ShareCardParams => {
     const computedStars: 1 | 2 | 3 =
       effectiveMoves <= puzzle.parMoves ? 3 : effectiveMoves <= puzzle.parMoves + 3 ? 2 : 1
+    const resolvedElapsedMs = finalElapsedMs ?? Math.max(0, Date.now() - startTimeRef.current)
     return {
       title: puzzle.title,
       openingName: puzzle.openingName,
@@ -940,7 +1046,7 @@ export function DualBoardArena({
       moves: effectiveMoves,
       parMoves: puzzle.parMoves,
       stars: computedStars,
-      elapsedMs,
+      elapsedMs: resolvedElapsedMs,
       streak: dailyStreak,
       targetSpecs: evalPuzzle.targetSpecs,
       matchedSquares: matchEval.matchedSquares,
@@ -955,11 +1061,11 @@ export function DualBoardArena({
   const handleCopyChallengeLink = async () => {
     soundEffects.playUiClick()
     const url = encodeChallengeUrl(buildGhostPayload())
-    try {
-      await navigator.clipboard.writeText(url)
+    const ok = await copyTextSafely(url)
+    if (ok) {
       setCopiedType('ghost')
-      setTimeout(() => setCopiedType(null), 2400)
-    } catch {
+      scheduleFeedbackClear(2400)
+    } else {
       setNudge(`Challenge URL ready: ${url}`)
     }
   }
@@ -971,24 +1077,15 @@ export function DualBoardArena({
     if (result.method === 'native-share') {
       setCopiedType('share')
       setShareFeedback(result.includedImage ? 'Shared Card!' : 'Shared!')
-      setTimeout(() => {
-        setCopiedType(null)
-        setShareFeedback(null)
-      }, 2600)
+      scheduleFeedbackClear(2600)
     } else if (result.method === 'clipboard') {
       setCopiedType('share')
       setShareFeedback('Copied Wordle Card!')
-      setTimeout(() => {
-        setCopiedType(null)
-        setShareFeedback(null)
-      }, 2600)
+      scheduleFeedbackClear(2600)
     } else if (result.method === 'download') {
       setCopiedType('share')
       setShareFeedback('Saved PNG Card!')
-      setTimeout(() => {
-        setCopiedType(null)
-        setShareFeedback(null)
-      }, 2600)
+      scheduleFeedbackClear(2600)
     } else if (result.message !== 'Share cancelled.') {
       setNudge(result.text ?? buildWordleShareText(params))
     }
@@ -999,7 +1096,7 @@ export function DualBoardArena({
     const ok = await downloadShareCardPng(buildShareCardParams())
     if (ok) {
       setCopiedType('png')
-      setTimeout(() => setCopiedType(null), 2400)
+      scheduleFeedbackClear(2400)
     } else {
       setNudge('PNG card download is unavailable in this browser — use Share Card to copy your Wordle summary!')
     }
@@ -1212,10 +1309,12 @@ export function DualBoardArena({
               </div>
             )}
 
-            <div className="inline-flex items-center gap-1 min-h-[36px] px-2 py-1 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-mono tabular-nums text-stone-200">
-              <Clock className="w-3.5 h-3.5 text-stone-400" />
-              <span>{(elapsedMs / 1000).toFixed(1)}s</span>
-            </div>
+            <LiveElapsedClock
+              startTimeRef={startTimeRef}
+              running={!solved && !failed}
+              resetNonce={clockResetNonce}
+              frozenMs={finalElapsedMs}
+            />
           </div>
         </div>
 
@@ -1250,6 +1349,7 @@ export function DualBoardArena({
           const displayEarnedCoins = coinReward > 0 ? coinReward : earnedCoinsOnSolve
           const shownCoins = shouldSkipCoinRollup() ? displayEarnedCoins : animatedCoins
           const victoryPraise = getVictoryPraise(starsCount, rewindsUsed, puzzle.id)
+          const solvedElapsedSec = ((finalElapsedMs ?? 0) / 1000).toFixed(1)
           if (suppressVictoryFx) {
             return (
               <div
@@ -1260,7 +1360,7 @@ export function DualBoardArena({
                   <CheckCircle2 className="w-5 h-5 text-[#a3d160] shrink-0" />
                   <div className="text-xs text-stone-200 tabular-nums">
                     <strong className="text-white">Board Completed</strong> · {effectiveMoves} moves
-                    (Par {puzzle.parMoves}) · {(elapsedMs / 1000).toFixed(1)}s
+                    (Par {puzzle.parMoves}) · {solvedElapsedSec}s
                     {extraSolveBadge ? ` · ${extraSolveBadge}` : ''}
                   </div>
                 </div>
@@ -1325,7 +1425,7 @@ export function DualBoardArena({
                     </p>
                     <p className="text-xs text-stone-300 tabular-nums">
                       Completed in {effectiveMoves} moves (Par {puzzle.parMoves}) ·{' '}
-                      {(elapsedMs / 1000).toFixed(1)}s
+                      {solvedElapsedSec}s
                       {displayEarnedCoins > 0
                         ? ` · +${shownCoins} Blueprint Coins!`
                         : ''}
@@ -1446,36 +1546,26 @@ export function DualBoardArena({
 
       {/* Incoming Ghost Race Bar */}
       {incomingGhostChallenge && (
-        <div className="rounded-xl bg-fuchsia-950/45 border border-fuchsia-500/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 font-semibold text-fuchsia-200">
-            <Swords className="w-4 h-4 text-fuchsia-400" />
-            <span>
-              Racing Ghost: <strong>{incomingGhostChallenge.creatorName}</strong>
-            </span>
-          </div>
-          <div className="flex items-center gap-3 font-mono tabular-nums text-fuchsia-200">
-            <span>
-              Ghost Progress: {ghostProgressCount} / {incomingGhostChallenge.ghostMoves.length} moves
-            </span>
-            {ghostFinishedMs !== null && !solved && (
-              <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                Ghost Finished in {(ghostFinishedMs / 1000).toFixed(1)}s!
-              </span>
-            )}
-          </div>
-        </div>
+        <GhostRaceStatusBar
+          challenge={incomingGhostChallenge}
+          startTimeRef={startTimeRef}
+          running={!solved && !failed}
+          resetNonce={clockResetNonce}
+          solved={solved}
+        />
       )}
 
       {/* Feasibility Warning Banner (forgiving shared-board modes only) */}
-      {!singleSideColor && !enforceSoloStakes && !feasibility.feasible && !solved && !failed && (
+      {!singleSideColor && !enforceSoloStakes && !customBoardPositionFen && !feasibility.feasible && !solved && !failed && (
         <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
           <span>
             <strong>Heads up:</strong> {feasibility.reason} You can step back cleanly anytime.
           </span>
           <button
             type="button"
+            disabled={fenHistory.length <= 1}
             onClick={handleRewind}
-            className="min-h-[36px] px-3 py-1 rounded-lg bg-amber-400 text-stone-950 font-bold hover:bg-amber-300 transition cursor-pointer touch-manipulation"
+            className="min-h-[36px] px-3 py-1 rounded-lg bg-amber-400 text-stone-950 font-bold hover:bg-amber-300 disabled:opacity-40 transition cursor-pointer touch-manipulation"
           >
             Undo Last Move
           </button>
@@ -2008,4 +2098,4 @@ export function DualBoardArena({
       )}
     </div>
   )
-}
+})

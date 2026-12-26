@@ -34,6 +34,7 @@ import {
   buildStoryStageBundle,
   getStoryMoveBudget,
   getStoryRivalAggression,
+  getStoryWorldStages,
   type StoryStageBundle,
 } from '../engine/storyBriefingEngine'
 import type {
@@ -43,6 +44,9 @@ import type {
   VfxId,
 } from '../types/game'
 import { clearConfetti } from '../utils/celebration'
+import { getRankTitleFromElo } from '../utils/rankTitle'
+
+export { getRankTitleFromElo }
 
 export function buildStoryStagePuzzle(
   worldIndex: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8,
@@ -51,15 +55,6 @@ export function buildStoryStagePuzzle(
 ): { puzzle: StoryStageBundle['puzzle']; meta: StoryStageBundle['briefing'] } {
   const bundle = buildStoryStageBundle(worldIndex, stageInWorld, playerColor)
   return { puzzle: bundle.puzzle, meta: bundle.briefing }
-}
-
-export function getRankTitleFromElo(elo: number): string {
-  if (elo >= 2200) return 'Grandmaster'
-  if (elo >= 1900) return 'International Master'
-  if (elo >= 1550) return 'Candidate Master'
-  if (elo >= 1150) return 'Club Player'
-  if (elo >= 750) return 'Rising Tactician'
-  return 'Beginner Architect'
 }
 
 const PIECE_NAME: Record<PieceSymbol, string> = {
@@ -204,14 +199,14 @@ export function StoryModeView({
     openStage(nextWorld, nextStage, { skipSidePicker })
   }
 
-  // Pre-compute current world's 30 stage bundles and filter results
+  // Lazily fetch only the selected world's 30 stages (and skip when actively playing a stage)
   const currentWorldStages = useMemo(() => {
-    return Array.from({ length: 30 }, (_, idx) => {
-      const stageNum = idx + 1
-      const bundle = buildStoryStageBundle(selectedWorld, stageNum, chosenColor)
-      return { stageNum, ...bundle }
-    })
-  }, [selectedWorld, chosenColor])
+    if (activeStageNum !== null) return []
+    return getStoryWorldStages(selectedWorld, chosenColor).map((bundle, idx) => ({
+      stageNum: idx + 1,
+      ...bundle,
+    }))
+  }, [activeStageNum, selectedWorld, chosenColor])
 
   const trimmedQuery = stageFilter.trim().toLowerCase()
 
@@ -224,19 +219,18 @@ export function StoryModeView({
   }, [currentWorldStages, trimmedQuery])
 
   const otherWorldsMatchCount = useMemo(() => {
-    if (!trimmedQuery || filteredWorldStages.length > 0) return 0
+    if (activeStageNum !== null || !trimmedQuery || filteredWorldStages.length > 0) return 0
     let count = 0
     for (let w = 1; w <= 8; w++) {
       if (w === selectedWorld) continue
       const worldIdx = w as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
-      for (let s = 1; s <= 30; s++) {
-        const { puzzle, briefing } = buildStoryStageBundle(worldIdx, s, 'w')
+      for (const { puzzle, briefing } of getStoryWorldStages(worldIdx, 'w')) {
         const hay = `#${briefing.globalStageNumber} ${puzzle.openingName ?? ''} ${puzzle.eco ?? ''} ${briefing.bossTitle ?? ''}`.toLowerCase()
         if (hay.includes(trimmedQuery)) count++
       }
     }
     return count
-  }, [trimmedQuery, filteredWorldStages.length, selectedWorld])
+  }, [activeStageNum, trimmedQuery, filteredWorldStages.length, selectedWorld])
 
   // Pre-Stage Side Selector & Mission Briefing Screen
   if (activeStageNum !== null && pickingSideBeforeStart && whitePreview && blackPreview) {

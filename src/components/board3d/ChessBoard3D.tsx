@@ -143,6 +143,7 @@ interface SceneHandles {
   pulses: PulseTarget[]
   instanceGeos: THREE.BufferGeometry[]
   instanceMats: THREE.Material[]
+  requestRender: () => void
 }
 
 function prefersReducedMotion(): boolean {
@@ -769,7 +770,10 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
 
     const width = Math.max(container.clientWidth || 560, 200)
     const height = Math.max(container.clientHeight || 385, 200)
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    const isMobileDevice =
+      typeof window !== 'undefined' &&
+      (window.innerWidth < 768 || (navigator.hardwareConcurrency ?? 8) <= 4)
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileDevice ? 1.5 : 2))
     renderer.setSize(width, height)
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = THREE.PCFSoftShadowMap
@@ -780,8 +784,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     renderer.domElement.style.width = '100%'
     renderer.domElement.style.height = '100%'
     renderer.domElement.style.touchAction = 'manipulation'
-    container.innerHTML = ''
-    container.appendChild(renderer.domElement)
+    container.replaceChildren(renderer.domElement)
 
     const scene = new THREE.Scene()
     scene.background = null
@@ -1068,18 +1071,38 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       pulses: [],
       instanceGeos,
       instanceMats,
+      requestRender: () => {},
     }
     sceneRef.current = handles
 
     // Pointer raycasting ONLY for piece selection & movement (board canvas never rotates camera!)
     const raycaster = new THREE.Raycaster()
     const pointerNdc = new THREE.Vector2()
+    const pickables: THREE.Object3D[] = []
+    const activeTweenSquares = new Set<THREE.Group>()
     let hoverDirty = false
     let hoveredInteractiveSq: Square | null = null
     let downX = 0
     let downY = 0
     let activePointerId: number | null = null
     let pointerActive = false
+
+    let rafId = 0
+    let contextLost = false
+    let prevFrameMs = performance.now()
+    let lastObservedWidth = width
+    let lastObservedHeight = height
+    let resizeTimerId: number | null = null
+    const rimColorSelected = new THREE.Color('#fde68a')
+    const rimColorHover = new THREE.Color('#fff4d6')
+
+    const requestRender = () => {
+      if (contextLost || rafId !== 0) return
+      if (typeof document !== 'undefined' && document.hidden) return
+      prevFrameMs = performance.now()
+      rafId = window.requestAnimationFrame(renderFrame)
+    }
+    handles.requestRender = requestRender
 
     const updateNdc = (e: PointerEvent) => {
       const rect = renderer.domElement.getBoundingClientRect()
@@ -1102,6 +1125,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       if (!updateNdc(e)) return
       pointerActive = true
       hoverDirty = true
+      requestRender()
     }
 
     const onPointerLeave = () => {
@@ -1111,6 +1135,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       hoveredInteractiveSq = null
       hoverMesh.visible = false
       renderer.domElement.style.cursor = 'default'
+      requestRender()
     }
 
     const onPointerCancel = (e: PointerEvent) => {
@@ -1121,10 +1146,14 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
 
     const pickSquare = (): Square | null => {
       raycaster.setFromCamera(pointerNdc, camera)
-      const pickables: THREE.Object3D[] = [
-        ...tiles.map((t) => t.mesh),
-        ...piecesGroup.children,
-      ]
+      pickables.length = 0
+      for (let i = 0; i < tiles.length; i++) {
+        pickables.push(tiles[i].mesh)
+      }
+      const pieceChildren = piecesGroup.children
+      for (let i = 0; i < pieceChildren.length; i++) {
+        pickables.push(pieceChildren[i])
+      }
       const hits = raycaster.intersectObjects(pickables, true)
       for (const hit of hits) {
         let obj: THREE.Object3D | null = hit.object
@@ -1144,17 +1173,31 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 14) return
       if (!updateNdc(e)) return
       const sq = pickSquare()
-      if (sq) handleClickRef.current(sq)
+      if (sq) {
+        handleClickRef.current(sq)
+        requestRender()
+      }
     }
-
-    let rafId = 0
-    let contextLost = false
 
     const onContextLost = (e: Event) => {
       e.preventDefault()
       contextLost = true
-      window.cancelAnimationFrame(rafId)
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
       setWebglUnsupported(true)
+    }
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId)
+          rafId = 0
+        }
+      } else {
+        requestRender()
+      }
     }
 
     renderer.domElement.style.cursor = 'default'
@@ -1164,6 +1207,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     renderer.domElement.addEventListener('pointercancel', onPointerCancel)
     renderer.domElement.addEventListener('pointerup', onPointerUp)
     renderer.domElement.addEventListener('webglcontextlost', onContextLost, false)
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'
@@ -1172,44 +1216,58 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
             if (!entry) return
             const w = Math.max(entry.contentRect.width, 200)
             const h = Math.max(entry.contentRect.height, 200)
-            camera.aspect = w / h
-            camera.updateProjectionMatrix()
-            applySphericalCamera(
-              camera,
-              orientationRef.current,
-              orbitCurrentRef.current
-            )
-            renderer.setSize(w, h)
+            if (Math.abs(w - lastObservedWidth) < 1 && Math.abs(h - lastObservedHeight) < 1) {
+              return
+            }
+            if (resizeTimerId !== null) window.clearTimeout(resizeTimerId)
+            resizeTimerId = window.setTimeout(() => {
+              resizeTimerId = null
+              if (contextLost) return
+              lastObservedWidth = w
+              lastObservedHeight = h
+              camera.aspect = w / h
+              camera.updateProjectionMatrix()
+              applySphericalCamera(
+                camera,
+                orientationRef.current,
+                orbitCurrentRef.current
+              )
+              renderer.setSize(w, h)
+              requestRender()
+            }, 80)
           })
         : null
     resizeObserver?.observe(container)
 
-    let prevFrameMs = performance.now()
-    const rimColorSelected = new THREE.Color('#fde68a')
-    const rimColorHover = new THREE.Color('#fff4d6')
+    const EPS = 1e-3
 
     const renderFrame = (nowMs: number) => {
-      if (contextLost) return
-      rafId = window.requestAnimationFrame(renderFrame)
-      if (document.hidden) {
-        prevFrameMs = nowMs
-        return
-      }
+      rafId = 0
+      if (contextLost || (typeof document !== 'undefined' && document.hidden)) return
 
       const frameDt = Math.min(0.05, Math.max(0.001, (nowMs - prevFrameMs) * 0.001))
       prevFrameMs = nowMs
+      let keepAnimating = false
 
       // Smooth spherical camera update (gentle 850ms mount intro glide, then crisp interactive lerp)
       const cur = orbitCurrentRef.current
       const tgt = orbitTargetRef.current
-      const lerpAmt = reduceMotion
-        ? 1
-        : nowMs < introUntilMsRef.current
-          ? 0.085
-          : 0.22
-      cur.yawOffset += (tgt.yawOffset - cur.yawOffset) * lerpAmt
-      cur.polar += (tgt.polar - cur.polar) * lerpAmt
-      cur.zoom += (tgt.zoom - cur.zoom) * lerpAmt
+      const dYaw = tgt.yawOffset - cur.yawOffset
+      const dPolar = tgt.polar - cur.polar
+      const dZoom = tgt.zoom - cur.zoom
+      const orbitMoving =
+        Math.abs(dYaw) > EPS || Math.abs(dPolar) > EPS || Math.abs(dZoom) > EPS
+      if (reduceMotion || !orbitMoving) {
+        cur.yawOffset = tgt.yawOffset
+        cur.polar = tgt.polar
+        cur.zoom = tgt.zoom
+      } else {
+        const lerpAmt = nowMs < introUntilMsRef.current ? 0.085 : 0.22
+        cur.yawOffset += dYaw * lerpAmt
+        cur.polar += dPolar * lerpAmt
+        cur.zoom += dZoom * lerpAmt
+        keepAnimating = true
+      }
       applySphericalCamera(camera, orientationRef.current, cur)
 
       // Frame-throttled hover detection with luminance-adaptive highlight (interactive boards only)
@@ -1251,27 +1309,59 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
         const targetHaloOpacity = isSelectedAccent ? 0.56 : 0.34
         const lightLerp = reduceMotion ? 1 : 0.24
         selectionRimLight.color.copy(isSelectedAccent ? rimColorSelected : rimColorHover)
-        selectionRimLight.position.x += (x - selectionRimLight.position.x) * lightLerp
-        selectionRimLight.position.y += (1.35 - selectionRimLight.position.y) * lightLerp
-        selectionRimLight.position.z += (z + 0.45 - selectionRimLight.position.z) * lightLerp
-        selectionRimLight.intensity += (targetIntensity - selectionRimLight.intensity) * lightLerp
+
+        const rDx = x - selectionRimLight.position.x
+        const rDy = 1.35 - selectionRimLight.position.y
+        const rDz = z + 0.45 - selectionRimLight.position.z
+        const rDi = targetIntensity - selectionRimLight.intensity
+        const hDx = x - pieceHaloMesh.position.x
+        const hDz = z - pieceHaloMesh.position.z
+        const hDo = targetHaloOpacity - pieceHaloMat.opacity
 
         pieceHaloMesh.visible = true
-        pieceHaloMesh.position.x += (x - pieceHaloMesh.position.x) * lightLerp
-        pieceHaloMesh.position.z += (z - pieceHaloMesh.position.z) * lightLerp
-        pieceHaloMat.opacity += (targetHaloOpacity - pieceHaloMat.opacity) * lightLerp
-      } else {
+        if (
+          reduceMotion ||
+          (Math.abs(rDx) <= EPS &&
+            Math.abs(rDy) <= EPS &&
+            Math.abs(rDz) <= EPS &&
+            Math.abs(rDi) <= EPS &&
+            Math.abs(hDx) <= EPS &&
+            Math.abs(hDz) <= EPS &&
+            Math.abs(hDo) <= EPS)
+        ) {
+          selectionRimLight.position.set(x, 1.35, z + 0.45)
+          selectionRimLight.intensity = targetIntensity
+          pieceHaloMesh.position.x = x
+          pieceHaloMesh.position.z = z
+          pieceHaloMat.opacity = targetHaloOpacity
+        } else {
+          selectionRimLight.position.x += rDx * lightLerp
+          selectionRimLight.position.y += rDy * lightLerp
+          selectionRimLight.position.z += rDz * lightLerp
+          selectionRimLight.intensity += rDi * lightLerp
+          pieceHaloMesh.position.x += hDx * lightLerp
+          pieceHaloMesh.position.z += hDz * lightLerp
+          pieceHaloMat.opacity += hDo * lightLerp
+          keepAnimating = true
+        }
+      } else if (selectionRimLight.intensity > 0 || pieceHaloMat.opacity > 0 || pieceHaloMesh.visible) {
         const decayLerp = reduceMotion ? 1 : 0.2
         selectionRimLight.intensity += (0 - selectionRimLight.intensity) * decayLerp
         pieceHaloMat.opacity += (0 - pieceHaloMat.opacity) * decayLerp
+        if (selectionRimLight.intensity < 0.01) {
+          selectionRimLight.intensity = 0
+        }
         if (pieceHaloMat.opacity < 0.01) {
           pieceHaloMat.opacity = 0
           pieceHaloMesh.visible = false
         }
+        if (selectionRimLight.intensity > 0 || pieceHaloMat.opacity > 0) {
+          keepAnimating = true
+        }
       }
 
       // Active piece move arc tweens with physical ease-out landing bounce & subtle glide tilt
-      const activeTweenSquares = new Set<THREE.Group>()
+      activeTweenSquares.clear()
       if (handles.tweens.length > 0) {
         const remaining: ActiveTween[] = []
         const arcFrac = 0.76
@@ -1315,20 +1405,25 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
           }
         }
         handles.tweens = remaining
+        if (handles.tweens.length > 0) {
+          keepAnimating = true
+        }
       }
 
       // Selected piece vertical lift (+0.14)
       for (const [sq, grp] of handles.pieceMap.entries()) {
         if (activeTweenSquares.has(grp)) continue
         const targetY = sq === selectedSquareRef.current ? 0.14 : 0
-        if (reduceMotion) {
+        const dy = targetY - grp.position.y
+        if (reduceMotion || Math.abs(dy) <= EPS) {
           grp.position.y = targetY
         } else {
-          grp.position.y += (targetY - grp.position.y) * 0.25
+          grp.position.y += dy * 0.25
+          keepAnimating = true
         }
       }
 
-      // Capture & Lock-In burst effects
+      // Capture & Lock-In burst effects (uses true frameDt for 120Hz ProMotion parity)
       if (handles.effects.length > 0) {
         const remainingFx: TransientEffect[] = []
         for (const fx of handles.effects) {
@@ -1349,12 +1444,11 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
             fx.ringMesh.scale.set(ringScale, ringScale, ringScale)
             fx.ringMat.opacity = 0.9 * (1 - raw)
             fx.sparkMat.opacity = 1 - raw
-            const dt = 0.016
             for (const sp of fx.sparks) {
-              sp.vy -= 5.5 * dt
-              sp.mesh.position.x += sp.vx * dt
-              sp.mesh.position.y = Math.max(0.02, sp.mesh.position.y + sp.vy * dt)
-              sp.mesh.position.z += sp.vz * dt
+              sp.vy -= 5.5 * frameDt
+              sp.mesh.position.x += sp.vx * frameDt
+              sp.mesh.position.y = Math.max(0.02, sp.mesh.position.y + sp.vy * frameDt)
+              sp.mesh.position.z += sp.vz * frameDt
               const ss = 1 - raw * 0.7
               sp.mesh.scale.set(ss, ss, ss)
             }
@@ -1362,35 +1456,55 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
           remainingFx.push(fx)
         }
         handles.effects = remainingFx
+        if (handles.effects.length > 0) {
+          keepAnimating = true
+        }
       }
 
       // Ambient ghost bobbing, VFX pulses, cosmic star dome rotation & 3D mood particles
       if (!reduceMotion) {
         const sec = nowMs * 0.001
-        for (const p of handles.pulses) {
-          if (p.kind === 'bob') {
-            p.mesh.position.y = 0.05 + Math.sin(sec * 2.5) * 0.04
-          } else {
-            const s = p.baseScale * (1 + Math.sin(sec * 4) * 0.06)
-            p.mesh.scale.set(s, s, s)
+        if (handles.pulses.length > 0) {
+          for (const p of handles.pulses) {
+            if (p.kind === 'bob') {
+              p.mesh.position.y = 0.05 + Math.sin(sec * 2.5) * 0.04
+            } else {
+              const s = p.baseScale * (1 + Math.sin(sec * 4) * 0.06)
+              p.mesh.scale.set(s, s, s)
+            }
           }
+          keepAnimating = true
         }
         if (handles.starsPoints) {
-          handles.starsPoints.rotation.y += 0.00018
+          handles.starsPoints.rotation.y += 0.011 * frameDt
+          keepAnimating = true
         }
         if (handles.moodParticles) {
           stepMoodParticles(handles.moodParticles, frameDt, sec)
+          keepAnimating = true
         }
       }
 
       renderer.render(scene, camera)
+
+      if (keepAnimating && !contextLost && !(typeof document !== 'undefined' && document.hidden)) {
+        rafId = window.requestAnimationFrame(renderFrame)
+      }
     }
-    rafId = window.requestAnimationFrame(renderFrame)
+    requestRender()
 
     return () => {
       contextLost = true
-      window.cancelAnimationFrame(rafId)
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      if (resizeTimerId !== null) {
+        window.clearTimeout(resizeTimerId)
+        resizeTimerId = null
+      }
       resizeObserver?.disconnect()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       renderer.domElement.removeEventListener('pointerdown', onPointerDown)
       renderer.domElement.removeEventListener('pointermove', onPointerMove)
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave)
@@ -1523,6 +1637,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       handles.scene.add(pts)
       handles.starsPoints = pts
     }
+    handles.requestRender()
   }, [activeEnvId])
 
   // Sync single-draw-call 3D floating mood particles with active ambient mood & visuals toggle
@@ -1542,6 +1657,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       activeAmbientMood === 'off' ||
       prefersReducedMotion()
     ) {
+      handles.requestRender()
       return
     }
 
@@ -1557,6 +1673,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       handles.scene.add(nextParticles.points)
       handles.moodParticles = nextParticles
     }
+    handles.requestRender()
   }, [activeAmbientMood, ambientVisualsEnabled, webglUnsupported])
 
   // Update board theme surfaces, frame/inlay colors, coordinates, and camera fit live
@@ -1682,6 +1799,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     }
 
     applySphericalCamera(handles.camera, orientation, orbitCurrentRef.current)
+    handles.requestRender()
   }, [boardThemeId, orientation])
 
   // Rebuild piece materials whenever player or opponent piece skin changes
@@ -1695,6 +1813,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       handles.envIntensity
     )
     prev.dispose()
+    handles.requestRender()
   }, [resolvedWhiteSkin, resolvedBlackSkin])
 
   // Rebuild 3D pieces on board position / skin change + animate move & captures
@@ -1791,6 +1910,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       handles.pieceMap.set(sq, group)
       handles.piecesGroup.add(group)
     }
+    handles.requestRender()
   }, [fen, resolvedWhiteSkin, resolvedBlackSkin, lastMove?.from, lastMove?.to, chess])
 
   // Spawn lock-in burst VFX when new squares match & rebuild square overlays
@@ -2058,6 +2178,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
         }
       }
     }
+    handles.requestRender()
   }, [
     fen,
     resolvedWhiteSkin,
@@ -2071,6 +2192,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     lastMove?.to,
     inCheck,
     turn,
+    interactive,
     showGhostOverlay,
     highlightSpecsOnly,
     targetMode,
@@ -2087,6 +2209,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     orbitTargetRef.current = { ...next }
     setOrbitUi({ ...next })
     setOrbitPreset(preset)
+    sceneRef.current?.requestRender()
   }
 
   const handleResetView = () => {
@@ -2150,6 +2273,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     orbitTargetRef.current = next
     setOrbitUi(next)
     setOrbitPreset('custom')
+    sceneRef.current?.requestRender()
   }
 
   const handlePadPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {

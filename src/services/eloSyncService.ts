@@ -33,10 +33,68 @@ interface LichessUserResponse {
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const LICHESS_OAUTH_SESSION_KEY = 'rechess_lichess_pkce_v1'
 const LICHESS_OAUTH_CLIENT_ID = 'rechess-studio-web'
+const LICHESS_OAUTH_TTL_MS = 10 * 60 * 1000
 const DEFAULT_FETCH_TIMEOUT_MS = 10000
+const CHESS_USERNAME_RE = /^[A-Za-z0-9_-]{2,30}$/
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+// eslint-disable-next-line no-control-regex
+const UNSAFE_ERROR_CHARS_RE = /[\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069]/g
 
 let inFlightLichessOAuthPromise: Promise<LinkedChessAccount | null> | null = null
 let inFlightLichessOAuthClearTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Validates and normalizes a Chess.com or Lichess username.
+ * Rejects path traversal (`..`, `.`), slashes (`/`), whitespace, control characters,
+ * and overly long strings before any network request or Firestore claim key lookup.
+ */
+export function validateChessUsername(
+  username: string,
+  platform: 'chess.com' | 'lichess'
+): string {
+  const label = platform === 'chess.com' ? 'Chess.com' : 'Lichess'
+  const trimmed = typeof username === 'string' ? username.trim() : ''
+  if (!trimmed) {
+    throw new Error(`Enter a ${label} username first.`)
+  }
+  if (
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('..') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    !CHESS_USERNAME_RE.test(trimmed)
+  ) {
+    throw new Error(
+      `Invalid ${label} username. Use 2–30 letters, numbers, underscores, or hyphens.`
+    )
+  }
+  return platform === 'chess.com' ? trimmed.toLowerCase() : trimmed
+}
+
+function sanitizeErrorSnippet(raw: string | null | undefined): string {
+  if (!raw) return ''
+  return raw.replace(UNSAFE_ERROR_CHARS_RE, '').trim().slice(0, 160)
+}
+
+function getValidatedOAuthRedirectUri(): string {
+  if (typeof window === 'undefined' || !window.location) {
+    throw new Error('Browser location is unavailable for Lichess OAuth.')
+  }
+  const { origin, pathname, protocol, hostname } = window.location
+  const isLocalhost =
+    hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
+  if (
+    !origin ||
+    origin === 'null' ||
+    (protocol !== 'https:' && !(protocol === 'http:' && isLocalhost))
+  ) {
+    throw new Error(
+      'Lichess OAuth requires a secure HTTPS (or localhost) connection. Use Option 2 (Profile Bio verification code) instead.'
+    )
+  }
+  return `${origin}${pathname}`
+}
 
 async function fetchWithTimeout(
   url: string,
@@ -144,7 +202,13 @@ export function generateOwnershipChallengeCode(
   platform: 'chess.com' | 'lichess',
   username: string
 ): string {
-  const input = `rechess-verify-v1|${uid}|${platform}|${username.trim().toLowerCase()}`
+  let cleanUsername: string
+  try {
+    cleanUsername = validateChessUsername(username, platform).toLowerCase()
+  } catch {
+    return ''
+  }
+  const input = `rechess-verify-v1|${uid}|${platform}|${cleanUsername}`
   let h1 = 0x811c9dc5
   let h2 = 0x9e3779b9
   for (let i = 0; i < input.length; i++) {
@@ -159,7 +223,7 @@ export function generateOwnershipChallengeCode(
   let cur = combined
   for (let i = 0; i < 6; i++) {
     code += CODE_ALPHABET[Number(cur % BigInt(CODE_ALPHABET.length))]
-    cur = (cur / BigInt(CODE_ALPHABET.length)) + 7n
+    cur = cur / BigInt(CODE_ALPHABET.length) + 7n
   }
   return `RECHESS-${code}`
 }
@@ -167,8 +231,7 @@ export function generateOwnershipChallengeCode(
 export async function fetchChessDotComRating(
   username: string
 ): Promise<LinkedChessAccount> {
-  const clean = username.trim().toLowerCase()
-  if (!clean) throw new Error('Enter a Chess.com username first.')
+  const clean = validateChessUsername(username, 'chess.com')
 
   const res = await fetchWithTimeout(
     `https://api.chess.com/pub/player/${encodeURIComponent(clean)}/stats`,
@@ -207,8 +270,7 @@ export async function fetchLichessRating(
   username: string,
   options?: { fallbackRating?: number }
 ): Promise<LinkedChessAccount> {
-  const clean = username.trim()
-  if (!clean) throw new Error('Enter a Lichess username first.')
+  const clean = validateChessUsername(username, 'lichess')
 
   const res = await fetchWithTimeout(
     `https://lichess.org/api/user/${encodeURIComponent(clean)}`,
@@ -261,8 +323,7 @@ export async function verifyAndFetchChessDotComAccount(
   username: string,
   ownerUid: string
 ): Promise<LinkedChessAccount> {
-  const clean = username.trim().toLowerCase()
-  if (!clean) throw new Error('Enter your Chess.com username first.')
+  const clean = validateChessUsername(username, 'chess.com')
 
   const expectedCode = generateOwnershipChallengeCode(ownerUid, 'chess.com', clean)
   const profileRes = await fetchWithTimeout(
@@ -302,8 +363,7 @@ export async function verifyAndFetchLichessByBio(
   username: string,
   ownerUid: string
 ): Promise<LinkedChessAccount> {
-  const clean = username.trim()
-  if (!clean) throw new Error('Enter your Lichess username first.')
+  const clean = validateChessUsername(username, 'lichess')
 
   const expectedCode = generateOwnershipChallengeCode(ownerUid, 'lichess', clean)
   const res = await fetchWithTimeout(
@@ -377,6 +437,7 @@ interface PendingLichessOAuth {
   state: string
   redirectUri: string
   ownerUid: string
+  createdAt: number
 }
 
 export function hasPendingLichessOAuthCallback(): boolean {
@@ -398,16 +459,17 @@ export async function startLichessOAuthFlow(ownerUid: string): Promise<void> {
   }
   inFlightLichessOAuthPromise = null
 
+  const redirectUri = getValidatedOAuthRedirectUri()
   const codeVerifier = randomUrlSafeString(64)
   const codeChallenge = await computeS256Challenge(codeVerifier)
   const state = randomUrlSafeString(24)
-  const redirectUri = `${window.location.origin}${window.location.pathname}`
 
   const pending: PendingLichessOAuth = {
     codeVerifier,
     state,
     redirectUri,
     ownerUid,
+    createdAt: Date.now(),
   }
   writeSessionStorageItem(LICHESS_OAUTH_SESSION_KEY, JSON.stringify(pending))
 
@@ -425,24 +487,41 @@ export async function startLichessOAuthFlow(ownerUid: string): Promise<void> {
 async function runLichessOAuthCallbackExchange(
   currentUid: string,
   rawPending: string,
-  params: URLSearchParams
+  params: URLSearchParams,
+  expectedOwnerUid?: string
 ): Promise<LinkedChessAccount> {
-  const errParam = params.get('error')
+  const errParam = sanitizeErrorSnippet(params.get('error'))
   if (errParam) {
-    throw new Error(
-      `Lichess authorization failed: ${params.get('error_description') || errParam}`
-    )
+    const errDesc = sanitizeErrorSnippet(params.get('error_description'))
+    throw new Error(`Lichess authorization failed: ${errDesc || errParam}`)
   }
 
   let pending: Partial<PendingLichessOAuth>
   try {
-    const parsed = JSON.parse(rawPending) as unknown
+    const parsed = JSON.parse(rawPending, (key, value) =>
+      FORBIDDEN_KEYS.has(key) ? undefined : value
+    ) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('invalid')
     }
     pending = parsed as Partial<PendingLichessOAuth>
   } catch {
     throw new Error('Lichess OAuth session expired or was corrupted. Please try again.')
+  }
+
+  if (
+    typeof pending.createdAt !== 'number' ||
+    !Number.isFinite(pending.createdAt) ||
+    Date.now() - pending.createdAt > LICHESS_OAUTH_TTL_MS ||
+    Date.now() - pending.createdAt < -60_000
+  ) {
+    throw new Error('Lichess OAuth session expired. Please start verification again.')
+  }
+
+  const currentRedirectUri = getValidatedOAuthRedirectUri()
+  const requiredUid = expectedOwnerUid ?? currentUid
+  if (pending.ownerUid && requiredUid && pending.ownerUid !== requiredUid) {
+    throw new Error('Lichess OAuth session belongs to a different account. Please try again.')
   }
 
   const code = params.get('code')
@@ -452,6 +531,7 @@ async function runLichessOAuthCallbackExchange(
     !pending.state ||
     !pending.codeVerifier ||
     !pending.redirectUri ||
+    pending.redirectUri !== currentRedirectUri ||
     state !== pending.state
   ) {
     throw new Error('Lichess OAuth state verification failed. Please try again.')
@@ -514,12 +594,13 @@ async function runLichessOAuthCallbackExchange(
     syncedAt: new Date().toISOString(),
     verified: true,
     verificationMethod: 'lichess-oauth',
-    ownerUid: currentUid || pending.ownerUid || '',
+    ownerUid: requiredUid || pending.ownerUid || '',
   }
 }
 
 export async function completeLichessOAuthCallback(
-  currentUid: string
+  currentUid: string,
+  expectedOwnerUid?: string
 ): Promise<LinkedChessAccount | null> {
   if (typeof window === 'undefined') return null
   if (inFlightLichessOAuthPromise) {
@@ -541,7 +622,12 @@ export async function completeLichessOAuthCallback(
   stripLichessOAuthParamsFromUrl()
 
   // Share the in-flight exchange across React <StrictMode> double-mounts
-  const exchangePromise = runLichessOAuthCallbackExchange(currentUid, raw, params)
+  const exchangePromise = runLichessOAuthCallbackExchange(
+    currentUid,
+    raw,
+    params,
+    expectedOwnerUid
+  )
   inFlightLichessOAuthPromise = exchangePromise
   exchangePromise
     .catch(() => undefined)

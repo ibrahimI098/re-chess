@@ -16,8 +16,47 @@ const VALID_DIFFICULTIES = new Set<DifficultyTier>([
   'grandmaster',
 ])
 
+const MAX_ENCODED_TOKEN_LENGTH = 16384
+const MAX_SAN_LENGTH = 16
+const MAX_ID_OR_SEED_LENGTH = 80
+const MAX_NAME_LENGTH = 40
+const MAX_TITLE_LENGTH = 80
+const MAX_STRATEGY_NOTE_LENGTH = 240
+const MAX_CREATED_AT_LENGTH = 40
+const MAX_LIKES = 1_000_000
+const MAX_MOVE_MS = 86_400_000
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+// Strips ASCII control chars and Unicode BiDi override/isolate controls
+// eslint-disable-next-line no-control-regex
+const UNSAFE_TEXT_CHARS_RE = /[\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069]/g
+
 function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return typeof val === 'object' && val !== null && !Array.isArray(val)
+  if (typeof val !== 'object' || val === null || Array.isArray(val)) return false
+  const proto = Object.getPrototypeOf(val)
+  return proto === Object.prototype || proto === null
+}
+
+function safeJsonParse(rawJson: string): unknown {
+  return JSON.parse(rawJson, (key, value) => {
+    if (FORBIDDEN_KEYS.has(key)) return undefined
+    return value
+  })
+}
+
+function sanitizeText(val: unknown, maxLen: number): string | null {
+  if (typeof val !== 'string') return null
+  const cleaned = val.replace(UNSAFE_TEXT_CHARS_RE, '')
+  if (cleaned.length > maxLen) return null
+  return cleaned
+}
+
+function sanitizeIdentifier(val: unknown, maxLen: number): string | null {
+  const cleaned = sanitizeText(val, maxLen)
+  if (!cleaned) return null
+  const trimmed = cleaned.trim()
+  if (!trimmed || FORBIDDEN_KEYS.has(trimmed)) return null
+  return cleaned
 }
 
 function validateLegalMovesSan(moves: unknown): string[] | null {
@@ -28,8 +67,8 @@ function validateLegalMovesSan(moves: unknown): string[] | null {
   const verified: string[] = []
   for (const item of moves) {
     if (typeof item !== 'string') return null
-    const san = item.trim()
-    if (!san) return null
+    const san = item.replace(UNSAFE_TEXT_CHARS_RE, '').trim()
+    if (!san || san.length > MAX_SAN_LENGTH) return null
     try {
       const moved = chess.move(san)
       if (!moved) return null
@@ -43,14 +82,21 @@ function validateLegalMovesSan(moves: unknown): string[] | null {
 
 function toBase64Url(json: string): string {
   const bytes = new TextEncoder().encode(json)
-  let binary = ''
-  bytes.forEach((b) => {
-    binary += String.fromCharCode(b)
-  })
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  const chunks: string[] = []
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)))
+  }
+  return btoa(chunks.join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 function fromBase64Url(encoded: string): string {
+  if (encoded.length === 0 || encoded.length > MAX_ENCODED_TOKEN_LENGTH) {
+    throw new Error('Encoded payload exceeds size limit.')
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) {
+    throw new Error('Invalid base64url payload.')
+  }
   const pad = encoded.length % 4 === 0 ? '' : '='.repeat(4 - (encoded.length % 4))
   const b64 = encoded.replace(/-/g, '+').replace(/_/g, '/') + pad
   const binary = atob(b64)
@@ -82,16 +128,21 @@ function extractSearchParams(searchOrUrl?: string): URLSearchParams {
 export function getCleanBaseUrl(overrideUrl?: string): string {
   if (overrideUrl) {
     const parsed = new URL(overrideUrl)
-    return `${parsed.origin}${parsed.pathname}`
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.origin}${parsed.pathname}`
+    }
+    return 'https://re-chess.app/'
   }
   if (typeof window !== 'undefined' && window.location) {
     const { origin, pathname, href } = window.location
-    if (origin && origin !== 'null') {
+    if (origin && origin !== 'null' && /^https?:\/\//i.test(origin)) {
       return `${origin}${pathname || '/'}`
     }
     try {
       const parsed = new URL(href)
-      return `${parsed.origin}${parsed.pathname}`
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `${parsed.origin}${parsed.pathname}`
+      }
     } catch {
       // Fallback below
     }
@@ -112,11 +163,12 @@ export function decodeChallengeFromUrl(searchOrUrl?: string): GhostChallengePayl
   try {
     const params = extractSearchParams(searchOrUrl)
     const token = params.get('challenge')
-    if (!token) return null
-    const raw = JSON.parse(fromBase64Url(token)) as unknown
+    if (!token || token.length > MAX_ENCODED_TOKEN_LENGTH) return null
+    const raw = safeJsonParse(fromBase64Url(token))
     if (!isPlainObject(raw)) return null
 
-    if (typeof raw.seed !== 'string' || !raw.seed.trim()) return null
+    const seed = sanitizeIdentifier(raw.seed, MAX_ID_OR_SEED_LENGTH)
+    if (!seed) return null
     if (typeof raw.targetMode !== 'string' || !VALID_TARGET_MODES.has(raw.targetMode as TargetMode)) {
       return null
     }
@@ -136,29 +188,39 @@ export function decodeChallengeFromUrl(searchOrUrl?: string): GhostChallengePayl
     ) {
       return null
     }
-    if (typeof raw.creatorName !== 'string' || !raw.creatorName.trim()) return null
+    const creatorName = sanitizeText(raw.creatorName, MAX_NAME_LENGTH)
+    if (!creatorName || !creatorName.trim()) return null
     if (!Array.isArray(raw.ghostMoves) || raw.ghostMoves.length > 400) return null
 
     const ghostMoves: TimedMove[] = []
     for (const entry of raw.ghostMoves) {
       if (!isPlainObject(entry)) return null
-      if (typeof entry.san !== 'string' || !entry.san.trim()) return null
-      if (typeof entry.ms !== 'number' || !Number.isFinite(entry.ms) || entry.ms < 0) return null
-      ghostMoves.push({ san: entry.san, ms: entry.ms })
+      const san = sanitizeText(entry.san, MAX_SAN_LENGTH)
+      if (!san || !san.trim()) return null
+      if (
+        typeof entry.ms !== 'number' ||
+        !Number.isFinite(entry.ms) ||
+        entry.ms < 0 ||
+        entry.ms > MAX_MOVE_MS
+      ) {
+        return null
+      }
+      ghostMoves.push({ san: san.trim(), ms: entry.ms })
     }
 
     const payload: GhostChallengePayload = {
-      seed: raw.seed,
+      seed,
       plyCount: Math.floor(raw.plyCount),
       targetMode: raw.targetMode as TargetMode,
-      creatorName: raw.creatorName,
+      creatorName,
       ghostMoves,
       parMoves: Math.floor(raw.parMoves),
     }
 
     if (raw.title !== undefined) {
-      if (typeof raw.title !== 'string') return null
-      payload.title = raw.title
+      const title = sanitizeText(raw.title, MAX_TITLE_LENGTH)
+      if (title === null) return null
+      payload.title = title
     }
     if (raw.difficulty !== undefined) {
       if (
@@ -198,34 +260,44 @@ export function decodeCustomBlueprintFromUrl(searchOrUrl?: string): CustomBluepr
   try {
     const params = extractSearchParams(searchOrUrl)
     const token = params.get('blueprint')
-    if (!token) return null
-    const raw = JSON.parse(fromBase64Url(token)) as unknown
+    if (!token || token.length > MAX_ENCODED_TOKEN_LENGTH) return null
+    const raw = safeJsonParse(fromBase64Url(token))
     if (!isPlainObject(raw)) return null
 
-    if (typeof raw.id !== 'string' || !raw.id.trim()) return null
-    if (typeof raw.title !== 'string' || !raw.title.trim()) return null
-    if (typeof raw.creator !== 'string') return null
-    if (typeof raw.strategyNote !== 'string') return null
+    const id = sanitizeIdentifier(raw.id, MAX_ID_OR_SEED_LENGTH)
+    if (!id) return null
+    const title = sanitizeText(raw.title, MAX_TITLE_LENGTH)
+    if (!title || !title.trim()) return null
+    const creator = sanitizeText(raw.creator, MAX_NAME_LENGTH)
+    if (creator === null) return null
+    const strategyNote = sanitizeText(raw.strategyNote, MAX_STRATEGY_NOTE_LENGTH)
+    if (strategyNote === null) return null
     if (typeof raw.targetMode !== 'string' || !VALID_TARGET_MODES.has(raw.targetMode as TargetMode)) {
       return null
     }
-    if (typeof raw.likes !== 'number' || !Number.isFinite(raw.likes) || raw.likes < 0) {
+    if (
+      typeof raw.likes !== 'number' ||
+      !Number.isFinite(raw.likes) ||
+      raw.likes < 0 ||
+      raw.likes > MAX_LIKES
+    ) {
       return null
     }
-    if (typeof raw.createdAt !== 'string') return null
+    const createdAt = sanitizeText(raw.createdAt, MAX_CREATED_AT_LENGTH)
+    if (createdAt === null) return null
 
     const verifiedMoves = validateLegalMovesSan(raw.movesSan)
     if (!verifiedMoves) return null
 
     return {
-      id: raw.id,
-      title: raw.title,
-      creator: raw.creator,
-      strategyNote: raw.strategyNote,
+      id,
+      title,
+      creator,
+      strategyNote,
       targetMode: raw.targetMode as TargetMode,
       movesSan: verifiedMoves,
       likes: Math.floor(raw.likes),
-      createdAt: raw.createdAt,
+      createdAt,
     }
   } catch {
     return null

@@ -422,18 +422,45 @@ function buildBundleForSlice(
   }
 }
 
-const cachedStoryMaps: Partial<Record<Color, Map<string, StoryStageBundle>>> = {}
+interface StoryColorCache {
+  builtUpToWorld: number
+  stages: Map<string, StoryStageBundle>
+  usedBoardPlacements: Set<string>
+  worldLists: Partial<Record<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, StoryStageBundle[]>>
+}
 
-function buildAll240ForColor(playerColor: Color): Map<string, StoryStageBundle> {
-  const existing = cachedStoryMaps[playerColor]
-  if (existing) return existing
+const cachedStoryState: Partial<Record<Color, StoryColorCache>> = {}
 
-  const map = new Map<string, StoryStageBundle>()
-  const usedBoardPlacements = new Set<string>()
+function ensureStoryWorldsBuilt(
+  playerColor: Color,
+  upToWorld: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
+): StoryColorCache {
+  let cache = cachedStoryState[playerColor]
+  if (!cache) {
+    cache = {
+      builtUpToWorld: 0,
+      stages: new Map<string, StoryStageBundle>(),
+      usedBoardPlacements: new Set<string>(),
+      worldLists: {},
+    }
+    cachedStoryState[playerColor] = cache
+  }
+
+  if (cache.builtUpToWorld >= upToWorld) {
+    return cache
+  }
+
   const isWhite = playerColor === 'w'
+  const startBoard = new Chess()
 
-  for (let w = 1 as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; w <= 8; w = (w + 1) as typeof w) {
+  for (
+    let w = (cache.builtUpToWorld + 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+    w <= upToWorld;
+    w = (w + 1) as typeof w
+  ) {
     const worldLines = REAL_CHESS_BLUEPRINTS.filter((l) => l.worldIndex === w)
+    const worldStages: StoryStageBundle[] = []
+
     for (let s = 1; s <= 30; s++) {
       const line = worldLines[(s - 1) % worldLines.length]
       const { targetMode, basePly } = getBasePlyAndMode(w, s, playerColor)
@@ -454,13 +481,13 @@ function buildAll240ForColor(playerColor: Color): Map<string, StoryStageBundle> 
         const bundle = buildBundleForSlice(line, w, s, candPly, targetMode, playerColor)
         const placement = bundle.puzzle.targetFen.split(' ')[0]
         const startEval = evaluateTargetMatch(
-          new Chess(),
+          startBoard,
           bundle.puzzle.targetFen,
           bundle.puzzle.targetMode,
           bundle.puzzle.targetSpecs
         )
-        if (!usedBoardPlacements.has(placement) && !startEval.isComplete) {
-          usedBoardPlacements.add(placement)
+        if (!cache.usedBoardPlacements.has(placement) && !startEval.isComplete) {
+          cache.usedBoardPlacements.add(placement)
           chosenBundle = bundle
           break
         }
@@ -471,8 +498,8 @@ function buildAll240ForColor(playerColor: Color): Map<string, StoryStageBundle> 
         for (let p = isWhite ? 3 : 4; p <= line.movesSan.length; p++) {
           const bundle = buildBundleForSlice(line, w, s, p, targetMode, playerColor)
           const placement = bundle.puzzle.targetFen.split(' ')[0]
-          if (!usedBoardPlacements.has(placement)) {
-            usedBoardPlacements.add(placement)
+          if (!cache.usedBoardPlacements.has(placement)) {
+            cache.usedBoardPlacements.add(placement)
             chosenBundle = bundle
             break
           }
@@ -483,12 +510,42 @@ function buildAll240ForColor(playerColor: Color): Map<string, StoryStageBundle> 
         chosenBundle = buildBundleForSlice(line, w, s, basePly, targetMode, playerColor)
       }
 
-      map.set(stageKey, chosenBundle)
+      cache.stages.set(stageKey, chosenBundle)
+      worldStages.push(chosenBundle)
     }
+
+    cache.worldLists[w] = worldStages
+    cache.builtUpToWorld = w
   }
 
-  cachedStoryMaps[playerColor] = map
-  return map
+  return cache
+}
+
+/**
+ * Lazily returns the 30 guaranteed-unique Story Mode stages for a single world
+ * without eagerly generating later worlds.
+ */
+export function getStoryWorldStages(
+  worldIndex: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8,
+  playerColor: Color = 'w'
+): StoryStageBundle[] {
+  const cache = ensureStoryWorldsBuilt(playerColor, worldIndex)
+  return cache.worldLists[worldIndex] ?? []
+}
+
+/**
+ * Returns all 240 guaranteed-unique Story Mode stages for `playerColor` in order.
+ */
+export function getAllStoryStagesForColor(
+  playerColor: Color = 'w'
+): StoryStageBundle[] {
+  const cache = ensureStoryWorldsBuilt(playerColor, 8)
+  const out: StoryStageBundle[] = []
+  for (let w = 1 as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; w <= 8; w = (w + 1) as typeof w) {
+    const list = cache.worldLists[w]
+    if (list) out.push(...list)
+  }
+  return out
 }
 
 /**
@@ -500,10 +557,12 @@ export function buildStoryStageBundle(
   stageInWorld: number,
   playerColor: Color = 'w'
 ): StoryStageBundle {
-  const map = buildAll240ForColor(playerColor)
+  const cache = ensureStoryWorldsBuilt(playerColor, worldIndex)
   const key = `w${worldIndex}-s${stageInWorld}`
-  return map.get(key)!
+  return cache.stages.get(key)!
 }
+
+export const getStoryStageBundle = buildStoryStageBundle
 
 /**
  * Scopes a blueprint puzzle strictly to `playerColor`'s pieces so single-player

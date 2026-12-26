@@ -11,7 +11,7 @@ import {
   Users,
   Zap,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { CharacterPortrait } from '../components/CharacterPortrait'
 import { DualBoardArena } from '../components/DualBoardArena'
@@ -41,6 +41,7 @@ import type {
   VfxId,
 } from '../types/game'
 import { clearConfetti, fireConfetti } from '../utils/celebration'
+import { copyTextSafely } from '../utils/clipboard'
 import { haptics } from '../utils/haptics'
 
 interface ParallelRaceViewProps {
@@ -74,6 +75,7 @@ export function ParallelRaceView({
   const [roomState, setRoomState] = useState<MultiplayerRoomState | null>(null)
   const [joinCodeInput, setJoinCodeInput] = useState('')
   const [roomNotice, setRoomNotice] = useState<string | null>(null)
+  const [copiedCode, setCopiedCode] = useState(false)
 
   // Live Telemetry
   const [youState, setYouState] = useState<{
@@ -103,6 +105,19 @@ export function ParallelRaceView({
 
   const raceStartRef = useRef<number>(Date.now())
   const outcomeSettledRef = useRef<boolean>(false)
+  const raceLockedRef = useRef<boolean>(false)
+  const copyTimerRef = useRef<number | null>(null)
+  const aiProgressRef = useRef(aiProgress)
+  aiProgressRef.current = aiProgress
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
+  raceLockedRef.current =
+    outcomeSettledRef.current || waitingForOpponent || youState.finishedMs !== undefined
 
   const activeSeed = roomState ? roomState.seed : `race-${plyCount}-${seedIndex}`
   const activeMode = roomState ? roomState.targetMode : targetMode
@@ -157,6 +172,7 @@ export function ParallelRaceView({
     clearConfetti()
     raceStartRef.current = Date.now()
     outcomeSettledRef.current = false
+    raceLockedRef.current = false
     setYouState({ matched: 0, total: totalTargets, points: 0, moves: 0 })
     setAiProgress({ matched: 0, moves: 0, points: 0 })
     setWaitingForOpponent(false)
@@ -205,6 +221,9 @@ export function ParallelRaceView({
     return others[0] ?? null
   }, [roomState, profile.uid])
 
+  const liveOpponentRef = useRef(liveOpponent)
+  liveOpponentRef.current = liveOpponent
+
   // Immediately alert & resolve Blitz loss if opponent crosses the finish line first
   useEffect(() => {
     if (outcomeSettledRef.current || raceOutcome || activeRule !== 'blitz') return
@@ -213,6 +232,7 @@ export function ParallelRaceView({
     const oppFinishedMs = opponentType === 'ai' ? aiProgress.finishedMs : liveOpponent?.finishedMs
     if (oppFinishedMs !== undefined) {
       outcomeSettledRef.current = true
+      raceLockedRef.current = true
       setWaitingForOpponent(false)
       soundEffects.playObstructionWarning()
       soundEffects.playDefeat()
@@ -248,6 +268,7 @@ export function ParallelRaceView({
     if (youState.finishedMs === undefined || liveOpponent?.finishedMs === undefined) return
 
     outcomeSettledRef.current = true
+    raceLockedRef.current = true
     setWaitingForOpponent(false)
 
     const youMoves = youState.moves
@@ -343,14 +364,16 @@ export function ParallelRaceView({
     setRoomNotice(`Joined 1v1 Race Room ${joined.roomCode}!`)
   }
 
-  const handleRaceAgain = async () => {
+  const activeRoomCode = roomState?.roomCode ?? null
+
+  const handleRaceAgain = useCallback(async () => {
     soundEffects.playUiClick()
     const nextIdx = seedIndex + 1
     setSeedIndex(nextIdx)
 
-    if (opponentType === 'room' && roomState) {
+    if (opponentType === 'room' && activeRoomCode) {
       const nextSeed = `race-${activePly}-${nextIdx}-${Date.now()}`
-      const updated = await updateMultiplayerRoom(roomState.roomCode, (prev) => {
+      const updated = await updateMultiplayerRoom(activeRoomCode, (prev) => {
         const resetPlayers: MultiplayerRoomState['players'] = {}
         for (const [uid, p] of Object.entries(prev.players)) {
           const { finishedMs: _omitFinishedMs, ...playerBase } = p
@@ -372,24 +395,84 @@ export function ParallelRaceView({
       if (updated) {
         setRoomState(updated)
       }
-      setRoomNotice(`Started fresh rematch blueprint in Room ${roomState.roomCode}!`)
+      setRoomNotice(`Started fresh rematch blueprint in Room ${activeRoomCode}!`)
     }
-  }
+  }, [seedIndex, opponentType, activeRoomCode, activePly])
 
-  const handleBoardStateChange = (chess: Chess, san: string[]) => {
-    const ev = evaluateTargetMatch(chess, puzzle.targetFen, puzzle.targetMode, puzzle.targetSpecs)
-    setYouState((prev) => ({
-      ...prev,
-      matched: ev.matchedCount,
-      total: ev.totalCount,
-      points: ev.proximityPoints,
-      moves: san.length,
-    }))
+  const handlePlayNext = useCallback(() => {
+    void handleRaceAgain()
+  }, [handleRaceAgain])
 
-    if (opponentType === 'room' && roomState) {
-      void updateMultiplayerRoom(roomState.roomCode, (prev) => {
-        const prevFinishedMs = prev.players[profile.uid]?.finishedMs
+  const handleBoardStateChange = useCallback(
+    (chess: Chess, san: string[]) => {
+      if (raceLockedRef.current) return
+
+      const ev = evaluateTargetMatch(chess, puzzle.targetFen, puzzle.targetMode, puzzle.targetSpecs)
+      setYouState((prev) => {
+        if (prev.finishedMs !== undefined) return prev
         return {
+          ...prev,
+          matched: ev.matchedCount,
+          total: ev.totalCount,
+          points: ev.proximityPoints,
+          moves: san.length,
+        }
+      })
+
+      if (opponentType === 'room' && activeRoomCode) {
+        void updateMultiplayerRoom(activeRoomCode, (prev) => {
+          if (prev.players[profile.uid]?.finishedMs !== undefined) {
+            return prev
+          }
+          return {
+            ...prev,
+            players: {
+              ...prev.players,
+              [profile.uid]: {
+                uid: profile.uid,
+                name: profile.displayName,
+                elo: profile.competitiveElo,
+                equippedSkin: skinId,
+                matchedCount: ev.matchedCount,
+                totalCount: ev.totalCount,
+                proximityPoints: ev.proximityPoints,
+                moves: san.length,
+              },
+            },
+          }
+        })
+      }
+    },
+    [
+      puzzle.targetFen,
+      puzzle.targetMode,
+      puzzle.targetSpecs,
+      opponentType,
+      activeRoomCode,
+      profile.uid,
+      profile.displayName,
+      profile.competitiveElo,
+      skinId,
+    ]
+  )
+
+  const handleYouSolved = useCallback(
+    (stats: { moves: number; elapsedMs: number }) => {
+      if (raceLockedRef.current) return
+      raceLockedRef.current = true
+
+      const actualElapsedMs = Math.max(200, Date.now() - raceStartRef.current)
+      setYouState((prev) => ({
+        ...prev,
+        matched: totalTargets,
+        total: totalTargets,
+        points: 1000,
+        moves: stats.moves,
+        finishedMs: actualElapsedMs,
+      }))
+
+      if (opponentType === 'room' && activeRoomCode) {
+        void updateMultiplayerRoom(activeRoomCode, (prev) => ({
           ...prev,
           players: {
             ...prev.players,
@@ -398,116 +481,107 @@ export function ParallelRaceView({
               name: profile.displayName,
               elo: profile.competitiveElo,
               equippedSkin: skinId,
-              matchedCount: ev.matchedCount,
-              totalCount: ev.totalCount,
-              proximityPoints: ev.proximityPoints,
-              moves: san.length,
-              ...(prevFinishedMs !== undefined ? { finishedMs: prevFinishedMs } : {}),
+              matchedCount: totalTargets,
+              totalCount: totalTargets,
+              proximityPoints: 1000,
+              moves: stats.moves,
+              finishedMs: actualElapsedMs,
             },
           },
+        }))
+      }
+
+      // If Blitz race was already lost before we finished, keep the defeat outcome intact
+      if (outcomeSettledRef.current) return
+
+      const currentLiveOpp = liveOpponentRef.current
+      const currentAi = aiProgressRef.current
+
+      // Live Room Efficiency Golf: wait for opponent's move count if they haven't finished yet
+      if (opponentType === 'room' && activeRule === 'efficiency' && currentLiveOpp?.finishedMs === undefined) {
+        soundEffects.playSnapMatch()
+        setWaitingForOpponent(true)
+        return
+      }
+
+      const oppMoves =
+        opponentType === 'room'
+          ? (currentLiveOpp?.moves ?? 99)
+          : currentAi.finishedMs !== undefined
+            ? currentAi.moves
+            : aiRacePlan.targetMoves
+      const oppFinishedMs =
+        opponentType === 'room'
+          ? currentLiveOpp?.finishedMs
+          : currentAi.finishedMs ?? aiRacePlan.totalFinishMs
+
+      const oppName = opponentType === 'room' ? (currentLiveOpp?.name ?? 'Opponent') : sprinter.name
+
+      let won = true
+      if (activeRule === 'blitz') {
+        const actualOppFinish =
+          opponentType === 'room' ? currentLiveOpp?.finishedMs : currentAi.finishedMs
+        if (actualOppFinish !== undefined && actualOppFinish < actualElapsedMs) {
+          won = false
         }
-      })
-    }
-  }
-
-  const handleYouSolved = (stats: { moves: number; elapsedMs: number }) => {
-    const actualElapsedMs = Math.max(200, Date.now() - raceStartRef.current)
-    setYouState((prev) => ({
-      ...prev,
-      matched: totalTargets,
-      total: totalTargets,
-      points: 1000,
-      moves: stats.moves,
-      finishedMs: actualElapsedMs,
-    }))
-
-    if (opponentType === 'room' && roomState) {
-      void updateMultiplayerRoom(roomState.roomCode, (prev) => ({
-        ...prev,
-        players: {
-          ...prev.players,
-          [profile.uid]: {
-            uid: profile.uid,
-            name: profile.displayName,
-            elo: profile.competitiveElo,
-            equippedSkin: skinId,
-            matchedCount: totalTargets,
-            totalCount: totalTargets,
-            proximityPoints: 1000,
-            moves: stats.moves,
-            finishedMs: actualElapsedMs,
-          },
-        },
-      }))
-    }
-
-    // If Blitz race was already lost before we finished, keep the defeat outcome intact
-    if (outcomeSettledRef.current) return
-
-    // Live Room Efficiency Golf: wait for opponent's move count if they haven't finished yet
-    if (opponentType === 'room' && activeRule === 'efficiency' && liveOpponent?.finishedMs === undefined) {
-      soundEffects.playSnapMatch()
-      setWaitingForOpponent(true)
-      return
-    }
-
-    const oppMoves =
-      opponentType === 'room'
-        ? (liveOpponent?.moves ?? 99)
-        : aiProgress.finishedMs !== undefined
-          ? aiProgress.moves
-          : aiRacePlan.targetMoves
-    const oppFinishedMs =
-      opponentType === 'room'
-        ? liveOpponent?.finishedMs
-        : aiProgress.finishedMs ?? aiRacePlan.totalFinishMs
-
-    const oppName = opponentType === 'room' ? (liveOpponent?.name ?? 'Opponent') : sprinter.name
-
-    let won = true
-    if (activeRule === 'blitz') {
-      const actualOppFinish = opponentType === 'room' ? liveOpponent?.finishedMs : aiProgress.finishedMs
-      if (actualOppFinish !== undefined && actualOppFinish < actualElapsedMs) {
-        won = false
+      } else {
+        // Efficiency Golf: fewest moves wins, tie-broken by time
+        if (oppMoves < stats.moves) {
+          won = false
+        } else if (
+          oppMoves === stats.moves &&
+          oppFinishedMs !== undefined &&
+          oppFinishedMs < actualElapsedMs
+        ) {
+          won = false
+        }
       }
-    } else {
-      // Efficiency Golf: fewest moves wins, tie-broken by time
-      if (oppMoves < stats.moves) {
-        won = false
-      } else if (oppMoves === stats.moves && oppFinishedMs !== undefined && oppFinishedMs < actualElapsedMs) {
-        won = false
-      }
-    }
 
-    outcomeSettledRef.current = true
-    if (won) {
-      soundEffects.playVictory()
-      haptics.victory()
-      fireConfetti({ particleCount: 65, spread: 75, y: 0.55 })
-      onRaceWon(90, 10)
-      setRaceOutcome({
-        won: true,
-        headline: `You Beat ${oppName} in the 1v1 Parallel Race!`,
-        details:
-          activeRule === 'blitz'
-            ? `Solved in ${(actualElapsedMs / 1000).toFixed(1)}s (${stats.moves} moves). +90 Coins & +10 Elo!`
-            : `Solved in ${stats.moves} moves (Par ${puzzle.parMoves}) vs ${oppName}’s ${oppMoves} moves in ${(actualElapsedMs / 1000).toFixed(1)}s. +90 Coins & +10 Elo!`,
-      })
-    } else {
-      soundEffects.playDefeat()
-      setRaceOutcome({
-        won: false,
-        headline:
-          activeRule === 'blitz'
-            ? `${oppName} Crossed the Finish Line First!`
-            : `${oppName} Won on Efficiency!`,
-        details:
-          activeRule === 'blitz'
-            ? `Your time: ${(actualElapsedMs / 1000).toFixed(1)}s vs ${oppName}’s ${((oppFinishedMs ?? actualElapsedMs) / 1000).toFixed(1)}s.`
-            : `Your moves: ${stats.moves} vs ${oppName}’s ${oppMoves} moves.`,
-      })
-    }
-  }
+      outcomeSettledRef.current = true
+      if (won) {
+        soundEffects.playVictory()
+        haptics.victory()
+        fireConfetti({ particleCount: 65, spread: 75, y: 0.55 })
+        onRaceWon(90, 10)
+        setRaceOutcome({
+          won: true,
+          headline: `You Beat ${oppName} in the 1v1 Parallel Race!`,
+          details:
+            activeRule === 'blitz'
+              ? `Solved in ${(actualElapsedMs / 1000).toFixed(1)}s (${stats.moves} moves). +90 Coins & +10 Elo!`
+              : `Solved in ${stats.moves} moves (Par ${puzzle.parMoves}) vs ${oppName}’s ${oppMoves} moves in ${(actualElapsedMs / 1000).toFixed(1)}s. +90 Coins & +10 Elo!`,
+        })
+      } else {
+        soundEffects.playDefeat()
+        setRaceOutcome({
+          won: false,
+          headline:
+            activeRule === 'blitz'
+              ? `${oppName} Crossed the Finish Line First!`
+              : `${oppName} Won on Efficiency!`,
+          details:
+            activeRule === 'blitz'
+              ? `Your time: ${(actualElapsedMs / 1000).toFixed(1)}s vs ${oppName}’s ${((oppFinishedMs ?? actualElapsedMs) / 1000).toFixed(1)}s.`
+              : `Your moves: ${stats.moves} vs ${oppName}’s ${oppMoves} moves.`,
+        })
+      }
+    },
+    [
+      totalTargets,
+      opponentType,
+      activeRoomCode,
+      profile.uid,
+      profile.displayName,
+      profile.competitiveElo,
+      skinId,
+      activeRule,
+      aiRacePlan.targetMoves,
+      aiRacePlan.totalFinishMs,
+      sprinter.name,
+      onRaceWon,
+      puzzle.parMoves,
+    ]
+  )
 
   // Live Lead / Lag Pace Delta pill calculation (normalized completion ratios)
   const oppMatched = opponentType === 'ai' ? aiProgress.matched : (liveOpponent?.matchedCount ?? 0)
@@ -831,15 +905,32 @@ export function ParallelRaceView({
                 {roomState.roomCode}
                 <button
                   type="button"
-                  onClick={() => {
-                    soundEffects.playUiClick()
-                    void navigator.clipboard?.writeText(roomState.roomCode)
-                    setRoomNotice(`Copied room code ${roomState.roomCode} to clipboard!`)
+                  onClick={async () => {
+                    const ok = await copyTextSafely(roomState.roomCode)
+                    if (ok) {
+                      soundEffects.playUiClick()
+                      setCopiedCode(true)
+                      setRoomNotice(`Copied room code ${roomState.roomCode} to clipboard!`)
+                      if (copyTimerRef.current !== null) {
+                        window.clearTimeout(copyTimerRef.current)
+                      }
+                      copyTimerRef.current = window.setTimeout(() => {
+                        setCopiedCode(false)
+                        copyTimerRef.current = null
+                      }, 1800)
+                    } else {
+                      soundEffects.playBlocked()
+                      setCopiedCode(false)
+                      setRoomNotice(
+                        `Could not copy automatically — share room code ${roomState.roomCode} manually.`
+                      )
+                    }
                   }}
                   aria-label="Copy room code"
-                  className="p-1 hover:text-white cursor-pointer"
+                  className="inline-flex items-center gap-1 p-1 hover:text-white cursor-pointer"
                 >
                   <Copy className="w-3.5 h-3.5" />
+                  {copiedCode && <span className="text-[10px]">Copied!</span>}
                 </button>
               </span>
             )}
@@ -848,10 +939,11 @@ export function ParallelRaceView({
           <div className="flex flex-wrap items-center gap-1.5">
             <input
               type="text"
+              maxLength={16}
               value={joinCodeInput}
               onChange={(e) => setJoinCodeInput(e.target.value)}
-              placeholder="Room RC-XXXX"
-              className="w-28 min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#21201d] border border-[#4a4742] font-mono text-xs text-white uppercase"
+              placeholder="Room RC-XXXXXX"
+              className="w-32 min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#21201d] border border-[#4a4742] font-mono text-xs text-white uppercase"
             />
             <button
               type="button"
@@ -990,7 +1082,7 @@ export function ParallelRaceView({
           </div>
           <button
             type="button"
-            onClick={() => void handleRaceAgain()}
+            onClick={handlePlayNext}
             className="min-h-[38px] px-3.5 py-2 rounded-lg bg-[#21201d] hover:bg-[#3d3b38] border border-[#4a4742] text-xs font-bold text-stone-200 cursor-pointer"
           >
             Start Rematch
@@ -1031,7 +1123,7 @@ export function ParallelRaceView({
           </div>
           <button
             type="button"
-            onClick={() => void handleRaceAgain()}
+            onClick={handlePlayNext}
             className="chess-btn-primary min-h-[40px] px-4 py-2 rounded-lg text-xs cursor-pointer"
           >
             Race Again
@@ -1059,7 +1151,7 @@ export function ParallelRaceView({
         onStateChange={handleBoardStateChange}
         onSolved={handleYouSolved}
         showPlayNextButton={true}
-        onPlayNext={() => void handleRaceAgain()}
+        onPlayNext={handlePlayNext}
         playNextLabel="Next Parallel Race"
       />
     </div>

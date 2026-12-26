@@ -181,7 +181,7 @@ export function ThemePicker({
             role="dialog"
             aria-label="Interface color and theme picker"
             data-testid="theme-picker-popover"
-            className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80 max-h-[80vh] overflow-y-auto rounded-2xl rc-card p-3 shadow-2xl z-[61] space-y-2.5"
+            className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80 max-h-[80dvh] overflow-y-auto overscroll-contain rounded-2xl rc-card p-3 shadow-2xl z-[61] space-y-2.5"
           >
           <div className="flex items-center justify-between px-1">
             <span className="text-xs font-extrabold text-white">

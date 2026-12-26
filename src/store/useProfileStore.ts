@@ -201,19 +201,35 @@ function resolveValidAmbientMood(mood: unknown): AmbientMoodId {
   return 'off'
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const MAX_PERSONAL_BESTS = 200
+const MAX_CUSTOM_BLUEPRINTS = 50
+const MAX_COMPLETED_DAILY_KEYS = 365
+const MAX_UPVOTED_BLUEPRINT_IDS = 200
+const MAX_DISPLAY_NAME_LENGTH = 40
+
 function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return typeof val === 'object' && val !== null && !Array.isArray(val)
+  if (typeof val !== 'object' || val === null || Array.isArray(val)) return false
+  const proto = Object.getPrototypeOf(val)
+  return proto === Object.prototype || proto === null
 }
 
-function sanitizeStringArray(raw: unknown): string[] {
+function sanitizeStringArray(raw: unknown, maxLen?: number): string[] {
   if (!Array.isArray(raw)) return []
-  return raw.filter((item): item is string => typeof item === 'string' && item.length > 0)
+  const filtered = raw.filter(
+    (item): item is string =>
+      typeof item === 'string' && item.length > 0 && !FORBIDDEN_KEYS.has(item)
+  )
+  return typeof maxLen === 'number' && filtered.length > maxLen
+    ? filtered.slice(-maxLen)
+    : filtered
 }
 
 function sanitizeStoryStars(raw: unknown): Record<string, number> {
   if (!isPlainObject(raw)) return {}
   const out: Record<string, number> = {}
   for (const [k, v] of Object.entries(raw)) {
+    if (FORBIDDEN_KEYS.has(k)) continue
     if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
       out[k] = Math.min(3, Math.floor(v))
     }
@@ -223,13 +239,33 @@ function sanitizeStoryStars(raw: unknown): Record<string, number> {
 
 function sanitizeCustomBlueprints(raw: unknown): CustomBlueprintItem[] {
   if (!Array.isArray(raw)) return []
-  return raw.filter(
-    (item): item is CustomBlueprintItem =>
-      isPlainObject(item) &&
-      typeof item.id === 'string' &&
-      typeof item.title === 'string' &&
-      Array.isArray(item.movesSan)
-  )
+  return raw
+    .filter(
+      (item): item is CustomBlueprintItem =>
+        isPlainObject(item) &&
+        typeof item.id === 'string' &&
+        !FORBIDDEN_KEYS.has(item.id) &&
+        typeof item.title === 'string' &&
+        Array.isArray(item.movesSan)
+    )
+    .slice(0, MAX_CUSTOM_BLUEPRINTS)
+}
+
+function boundPersonalBests(
+  records: Record<string, PersonalBestRecord>
+): Record<string, PersonalBestRecord> {
+  const entries = Object.entries(records).filter(([k]) => !FORBIDDEN_KEYS.has(k))
+  if (entries.length <= MAX_PERSONAL_BESTS) {
+    const out: Record<string, PersonalBestRecord> = {}
+    for (const [k, v] of entries) out[k] = v
+    return out
+  }
+  entries.sort((a, b) => (b[1].achievedAt ?? '').localeCompare(a[1].achievedAt ?? ''))
+  const out: Record<string, PersonalBestRecord> = {}
+  for (const [k, v] of entries.slice(0, MAX_PERSONAL_BESTS)) {
+    out[k] = v
+  }
+  return out
 }
 
 function sanitizePersonalBests(
@@ -238,6 +274,7 @@ function sanitizePersonalBests(
   if (!isPlainObject(raw)) return {}
   const out: Record<string, PersonalBestRecord> = {}
   for (const [k, v] of Object.entries(raw)) {
+    if (FORBIDDEN_KEYS.has(k)) continue
     if (!isPlainObject(v)) continue
     const rec = v as Partial<PersonalBestRecord>
     if (typeof rec.bestMoves === 'number' && Number.isFinite(rec.bestMoves)) {
@@ -251,7 +288,30 @@ function sanitizePersonalBests(
       }
     }
   }
-  return out
+  return boundPersonalBests(out)
+}
+
+function sanitizeLinkedChessAccount(raw: unknown): LinkedChessAccount | undefined {
+  if (!isPlainObject(raw)) return undefined
+  if (raw.platform !== 'chess.com' && raw.platform !== 'lichess') return undefined
+  if (typeof raw.username !== 'string' || !raw.username.trim()) return undefined
+  if (typeof raw.rating !== 'number' || !Number.isFinite(raw.rating)) return undefined
+  if (typeof raw.syncedAt !== 'string') return undefined
+  const verificationMethod =
+    raw.verificationMethod === 'chesscom-profile-code' ||
+    raw.verificationMethod === 'lichess-oauth' ||
+    raw.verificationMethod === 'lichess-profile-code'
+      ? raw.verificationMethod
+      : undefined
+  return {
+    platform: raw.platform,
+    username: raw.username.trim().slice(0, 30),
+    rating: Math.max(100, Math.min(3500, Math.round(raw.rating))),
+    syncedAt: raw.syncedAt.slice(0, 40),
+    verified: raw.verified === true ? true : undefined,
+    verificationMethod,
+    ownerUid: typeof raw.ownerUid === 'string' ? raw.ownerUid.slice(0, 128) : undefined,
+  }
 }
 
 function withEvaluatedStamps(profile: PlayerProfile): PlayerProfile {
@@ -349,9 +409,7 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
       ? parsed.authProvider
       : 'guest'
 
-  const parsedLinked = isPlainObject(parsed.linkedChessAccount)
-    ? (parsed.linkedChessAccount as unknown as LinkedChessAccount)
-    : undefined
+  const parsedLinked = sanitizeLinkedChessAccount(parsed.linkedChessAccount)
 
   const hasLegacyUnverifiedLink =
     (validEloSource === 'chess.com' || validEloSource === 'lichess') &&
@@ -374,14 +432,19 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
         )
       : undefined
 
+  // Explicitly populate ONLY allowlisted PlayerProfile fields (never spread untrusted parsed keys)
   const hydrated: PlayerProfile = {
-    ...base,
-    ...parsed,
-    uid: typeof parsed.uid === 'string' && parsed.uid.trim() ? parsed.uid : base.uid,
-    email: typeof parsed.email === 'string' && parsed.email.trim() ? parsed.email : undefined,
+    uid:
+      typeof parsed.uid === 'string' && parsed.uid.trim() && !FORBIDDEN_KEYS.has(parsed.uid.trim())
+        ? parsed.uid.trim().slice(0, 128)
+        : base.uid,
+    email:
+      typeof parsed.email === 'string' && parsed.email.trim()
+        ? parsed.email.trim().slice(0, 160)
+        : undefined,
     displayName:
       typeof parsed.displayName === 'string' && parsed.displayName.trim()
-        ? parsed.displayName.trim()
+        ? parsed.displayName.trim().slice(0, MAX_DISPLAY_NAME_LENGTH)
         : base.displayName,
     authProvider: validAuthProvider,
     coins: clampNonNegativeInt(parsed.coins, base.coins),
@@ -405,11 +468,11 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
       (parsed.boardViewMode as string) === '2.5d'
         ? '3d'
         : '2d',
-    completedDailyKeys: sanitizeStringArray(parsed.completedDailyKeys),
+    completedDailyKeys: sanitizeStringArray(parsed.completedDailyKeys, MAX_COMPLETED_DAILY_KEYS),
     dailyStreak: safeDailyStreak,
     lastDailyDate:
       typeof parsed.lastDailyDate === 'string' && parsed.lastDailyDate.trim()
-        ? parsed.lastDailyDate.trim()
+        ? parsed.lastDailyDate.trim().slice(0, 20)
         : undefined,
     bestDailyStreak: safeBestDailyStreak,
     streakFreezes: clampStreakFreezes(parsed.streakFreezes),
@@ -418,7 +481,7 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
     storyUnlockAll: Boolean(parsed.storyUnlockAll ?? false),
     completedDetectiveIds: sanitizeStringArray(parsed.completedDetectiveIds),
     customBlueprints: sanitizeCustomBlueprints(parsed.customBlueprints),
-    upvotedBlueprintIds: sanitizeStringArray(parsed.upvotedBlueprintIds),
+    upvotedBlueprintIds: sanitizeStringArray(parsed.upvotedBlueprintIds, MAX_UPVOTED_BLUEPRINT_IDS),
     puzzlesSolved: clampNonNegativeInt(parsed.puzzlesSolved, 0),
     sabotageWins: clampNonNegativeInt(parsed.sabotageWins, 0),
     coopGamesCompleted: clampNonNegativeInt(parsed.coopGamesCompleted, 0),
@@ -434,7 +497,7 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
     hasCompletedIntroHook: Boolean(parsed.hasCompletedIntroHook ?? false),
     personalBests: sanitizePersonalBests(parsed.personalBests),
     unlockedStamps: sanitizeStringArray(parsed.unlockedStamps),
-    equippedTitle: typeof parsed.equippedTitle === 'string' ? parsed.equippedTitle : undefined,
+    equippedTitle: typeof parsed.equippedTitle === 'string' ? parsed.equippedTitle.slice(0, 64) : undefined,
     dailyQuestState: sanitizedDailyQuestState,
     maxFlowStreak: clampNonNegativeInt(parsed.maxFlowStreak, 0),
     solvedWithMoodCount: clampNonNegativeInt(parsed.solvedWithMoodCount, 0),
@@ -448,7 +511,9 @@ export function loadProfile(): PlayerProfile {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return createBaseGuestProfile()
-    const parsed = JSON.parse(raw) as unknown
+    const parsed = JSON.parse(raw, (key, value) =>
+      FORBIDDEN_KEYS.has(key) ? undefined : value
+    ) as unknown
     if (!isPlainObject(parsed)) return createBaseGuestProfile()
     return hydrateProfile(parsed as Partial<PlayerProfile>)
   } catch {
@@ -521,7 +586,7 @@ export function useProfileStore() {
   }, [])
 
   const updateDisplayName = useCallback((name: string) => {
-    const clean = name.trim()
+    const clean = name.trim().slice(0, MAX_DISPLAY_NAME_LENGTH)
     if (!clean) return
     setProfile((prev) => ({ ...prev, displayName: clean }))
   }, [])
@@ -662,7 +727,9 @@ export function useProfileStore() {
         return withEvaluatedStamps({
           ...prev,
           coins: prev.coins + safeCoins,
-          completedDailyKeys: [...prev.completedDailyKeys, dailyKey],
+          completedDailyKeys: [...prev.completedDailyKeys, dailyKey].slice(
+            -MAX_COMPLETED_DAILY_KEYS
+          ),
           dailyStreak: streakRes.nextStreak,
           bestDailyStreak: Math.max(prev.bestDailyStreak ?? 0, streakRes.nextStreak),
           streakFreezes: streakRes.nextFreezes,
@@ -786,19 +853,20 @@ export function useProfileStore() {
         ...prev,
         coins: prev.coins + 25,
         mentorKarma: prev.mentorKarma + 25,
-        customBlueprints: [item, ...prev.customBlueprints],
+        customBlueprints: [item, ...prev.customBlueprints].slice(0, MAX_CUSTOM_BLUEPRINTS),
       })
     )
   }, [])
 
   const toggleUpvoteBlueprint = useCallback((id: string) => {
+    if (!id || FORBIDDEN_KEYS.has(id)) return
     setProfile((prev) => {
       const exists = prev.upvotedBlueprintIds.includes(id)
       return {
         ...prev,
         upvotedBlueprintIds: exists
           ? prev.upvotedBlueprintIds.filter((x) => x !== id)
-          : [...prev.upvotedBlueprintIds, id],
+          : [...prev.upvotedBlueprintIds, id].slice(-MAX_UPVOTED_BLUEPRINT_IDS),
       }
     })
   }, [])
@@ -908,7 +976,9 @@ export function useProfileStore() {
 
   const recordPersonalBest = useCallback((key: string, moves: number, ms: number): boolean => {
     const cleanKey = key.trim()
-    if (!cleanKey || !Number.isFinite(moves) || moves <= 0) return false
+    if (!cleanKey || FORBIDDEN_KEYS.has(cleanKey) || !Number.isFinite(moves) || moves <= 0) {
+      return false
+    }
     const cleanMoves = Math.round(moves)
     if (cleanMoves <= 0) return false
     const cleanMs = Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0
@@ -920,7 +990,10 @@ export function useProfileStore() {
       bestMs: cleanMs,
       achievedAt: new Date().toISOString(),
     }
-    personalBestsRef.current = { ...personalBestsRef.current, [cleanKey]: nextRec }
+    personalBestsRef.current = boundPersonalBests({
+      ...personalBestsRef.current,
+      [cleanKey]: nextRec,
+    })
 
     setProfile((prev) => {
       const current = prev.personalBests?.[cleanKey]
@@ -929,10 +1002,10 @@ export function useProfileStore() {
       }
       return {
         ...prev,
-        personalBests: {
+        personalBests: boundPersonalBests({
           ...(prev.personalBests ?? {}),
           [cleanKey]: nextRec,
-        },
+        }),
       }
     })
     return true

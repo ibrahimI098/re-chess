@@ -11,7 +11,7 @@ import {
   Sparkles,
   Trophy,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { DualBoardArena } from '../components/DualBoardArena'
 import { generateBlueprint } from '../engine/blueprintGenerator'
@@ -140,10 +140,18 @@ export function DailyBoardView({
   const [refreshNonce, setRefreshNonce] = useState(0)
   const [newPbKey, setNewPbKey] = useState<string | null>(null)
 
-  // Live 60-second ticker so countdown and midnight date rollover stay accurate
+  const profileRef = useRef(profile)
+  profileRef.current = profile
+
+  // Live 60-second ticker so countdown and midnight date rollover stay accurate without redundant re-renders
   useEffect(() => {
     const id = window.setInterval(() => {
-      setClock(getResetClockState())
+      setClock((prev) => {
+        const next = getResetClockState()
+        return prev.dateStr === next.dateStr && prev.hoursLeft === next.hoursLeft
+          ? prev
+          : next
+      })
     }, 60000)
     return () => window.clearInterval(id)
   }, [])
@@ -183,13 +191,13 @@ export function DailyBoardView({
 
   useEffect(() => {
     let active = true
-    void getDailyStandings(dailyKey, tierCfg.ply, profile).then((res) => {
+    void getDailyStandings(dailyKey, tierCfg.ply, profileRef.current).then((res) => {
       if (active) setStandings(res.entries)
     })
     return () => {
       active = false
     }
-  }, [dailyKey, tierCfg.ply, profile, refreshNonce])
+  }, [dailyKey, tierCfg.ply, profile.uid, profile.displayName, profile.competitiveElo, refreshNonce])
 
   const puzzle = useMemo(
     () =>

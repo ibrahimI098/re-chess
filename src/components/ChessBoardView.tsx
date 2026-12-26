@@ -2,6 +2,9 @@ import { Chess, type Color, type PieceSymbol, type Square } from 'chess.js'
 import { Check, ShieldAlert } from 'lucide-react'
 import {
   Component,
+  lazy,
+  memo,
+  Suspense,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -26,9 +29,10 @@ import type {
   VfxId,
 } from '../types/game'
 import { PromotionPicker } from './PromotionPicker'
-import ChessBoard3D from './board3d/ChessBoard3D'
 import { ChessPieceSvg } from './pieces/ChessPieceSvg'
 import { useBoardInteraction } from './useBoardInteraction'
+
+const LazyChessBoard3D = lazy(() => import('./board3d/ChessBoard3D'))
 
 interface Board3DErrorBoundaryProps {
   fallback: ReactNode
@@ -284,7 +288,7 @@ export interface ChessBoardViewProps {
   sizeClass?: string
 }
 
-export function ChessBoardView(props: ChessBoardViewProps) {
+export const ChessBoardView = memo(function ChessBoardView(props: ChessBoardViewProps) {
   const { viewMode = '2d', flatIn3D = false, sizeClass = 'w-full max-w-[460px]' } = props
 
   if (viewMode === '3d' && !flatIn3D) {
@@ -299,13 +303,15 @@ export function ChessBoardView(props: ChessBoardViewProps) {
           </div>
         }
       >
-        <ChessBoard3D {...props} />
+        <Suspense fallback={<ChessBoardView2D {...props} viewMode="2d" />}>
+          <LazyChessBoard3D {...props} />
+        </Suspense>
       </Board3DErrorBoundary>
     )
   }
 
   return <ChessBoardView2D {...props} />
-}
+})
 
 function ChessBoardView2D(props: ChessBoardViewProps) {
   const {
@@ -898,7 +904,7 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
                     style={{
                       backgroundColor: baseSquareHex,
                     }}
-                    className={`relative w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#81b64c] focus-visible:ring-inset ${
+                    className={`relative w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#81b64c] focus-visible:ring-inset ${
                       isOwnInteractivePiece ? 'touch-none' : 'touch-manipulation'
                     } ${
                       interactive

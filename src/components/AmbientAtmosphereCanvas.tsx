@@ -776,7 +776,27 @@ export function AmbientAtmosphereCanvas({
       }
     }
 
-    window.addEventListener('resize', syncSize, { passive: true })
+    let resizeTimerId: number | null = null
+    const isCoarsePointer = () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches
+
+    const onResize = () => {
+      if (resizeTimerId !== null) window.clearTimeout(resizeTimerId)
+      resizeTimerId = window.setTimeout(() => {
+        resizeTimerId = null
+        const nextW = Math.max(window.innerWidth || 800, 320)
+        const nextH = Math.max(window.innerHeight || 600, 320)
+        const dw = Math.abs(nextW - width)
+        const dh = Math.abs(nextH - height)
+        if (dw < 2 && dh < 2) return
+        if ((isMobile || isCoarsePointer()) && dw < 2 && dh < 90) return
+        syncSize()
+      }, 150)
+    }
+
+    window.addEventListener('resize', onResize, { passive: true })
     document.addEventListener('visibilitychange', onVisibility)
 
     if (!paused) {
@@ -786,7 +806,8 @@ export function AmbientAtmosphereCanvas({
     return () => {
       paused = true
       window.cancelAnimationFrame(rafId)
-      window.removeEventListener('resize', syncSize)
+      if (resizeTimerId !== null) window.clearTimeout(resizeTimerId)
+      window.removeEventListener('resize', onResize)
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [isActive, mood, resolvedThemeMode])

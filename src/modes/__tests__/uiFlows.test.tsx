@@ -1,6 +1,6 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../App'
 import { clearConfetti } from '../../utils/celebration'
 
@@ -37,6 +37,56 @@ function setInputValue(input: HTMLInputElement, value: string) {
 describe('Re:Chess Phase 2 UI Integration Flows', () => {
   let container: HTMLDivElement
   let root: Root
+
+  beforeAll(async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    const warmContainer = document.createElement('div')
+    document.body.appendChild(warmContainer)
+    const warmRoot = createRoot(warmContainer)
+    await act(async () => {
+      warmRoot.render(<App />)
+    })
+    const tabs = [
+      'Story Mode',
+      'Quick Play',
+      'Daily Board',
+      'Academy',
+      'Sensei Coach',
+      'Detective',
+      '1v1 Sabotage',
+      '1v1 Race',
+      '2P Co-op',
+      'Royale Cup',
+      'Leaderboards',
+      'Creator Shelf',
+      'Profile & Cloud',
+      'Store',
+    ]
+    for (const label of tabs) {
+      await act(async () => {
+        clickButtonByText(warmContainer, label)
+        await new Promise((r) => setTimeout(r, 15))
+      })
+    }
+    await act(async () => {
+      clickButtonByText(warmContainer, 'Quick Play')
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    await act(async () => {
+      const btn3d = warmContainer.querySelector('[data-testid="perspective-cycle"]') as HTMLButtonElement | null
+      btn3d?.click()
+      await new Promise((r) => setTimeout(r, 80))
+    })
+    act(() => {
+      warmRoot.unmount()
+    })
+    warmContainer.remove()
+    localStorage.clear()
+  })
 
   beforeEach(() => {
     localStorage.clear()

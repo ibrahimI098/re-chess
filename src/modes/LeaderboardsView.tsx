@@ -378,21 +378,23 @@ export function LeaderboardsView({
           <div className="sm:col-span-1">#</div>
           <div className="flex-1 pl-2 sm:pl-0 sm:col-span-5">Player</div>
           <div className="text-right sm:col-span-3">
-            {subTab === 'daily'
-              ? 'Score'
-              : subTab === 'karma'
-                ? 'Karma'
-                : 'Elo'}
-            <span className="hidden sm:inline">
-              {subTab === 'daily'
-                ? ' (Moves / Time)'
-                : subTab === 'karma'
-                  ? ' / Elo'
-                  : ' & Source'}
-            </span>
+            {subTab === 'daily' ? (
+              <>
+                Score<span className="hidden sm:inline"> (Moves / Time)</span>
+              </>
+            ) : subTab === 'karma' ? (
+              <>
+                <span className="sm:hidden">Karma</span>
+                <span className="hidden sm:inline">Elo &amp; Source</span>
+              </>
+            ) : (
+              <>
+                Elo<span className="hidden sm:inline"> &amp; Source</span>
+              </>
+            )}
           </div>
           <div className="hidden sm:block sm:col-span-3 text-right">
-            {subTab === 'karma' ? 'Mentor Rank' : 'Mentor Karma'}
+            {subTab === 'karma' ? 'Karma & Mentor Rank' : 'Mentor Karma'}
           </div>
         </div>
 

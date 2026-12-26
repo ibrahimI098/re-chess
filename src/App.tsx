@@ -23,7 +23,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { ambientSoundscapes, type CozyPreset } from './audio/ambientSoundscapes'
 import { soundEffects } from './audio/soundEffects'
 import { AmbientAtmosphereCanvas } from './components/AmbientAtmosphereCanvas'
@@ -40,20 +40,6 @@ import {
 } from './config/cosmetics'
 import { getEquippedTitleLabel } from './config/stamps'
 import { getUiTheme } from './config/uiThemes'
-import { AcademyView } from './modes/AcademyView'
-import { AccountAndRankingView } from './modes/AccountAndRankingView'
-import { CoopArenaView } from './modes/CoopArenaView'
-import { CreatorStudioView } from './modes/CreatorStudioView'
-import { DailyBoardView } from './modes/DailyBoardView'
-import { DetectiveModeView } from './modes/DetectiveModeView'
-import { LeaderboardsView } from './modes/LeaderboardsView'
-import { ParallelRaceView } from './modes/ParallelRaceView'
-import { QuickPlayView } from './modes/QuickPlayView'
-import { SabotageArenaView } from './modes/SabotageArenaView'
-import { SenseiCoachView } from './modes/SenseiCoachView'
-import { StoreView } from './modes/StoreView'
-import { StoryModeView, getRankTitleFromElo } from './modes/StoryModeView'
-import { TournamentRoyaleView } from './modes/TournamentRoyaleView'
 import { hasPendingLichessOAuthCallback } from './services/eloSyncService'
 import { useProfileStore } from './store/useProfileStore'
 import type {
@@ -66,6 +52,64 @@ import {
   decodeChallengeFromUrl,
   decodeCustomBlueprintFromUrl,
 } from './utils/challengeUrl'
+import { getRankTitleFromElo } from './utils/rankTitle'
+
+const AcademyView = lazy(() =>
+  import('./modes/AcademyView').then((m) => ({ default: m.AcademyView }))
+)
+const AccountAndRankingView = lazy(() =>
+  import('./modes/AccountAndRankingView').then((m) => ({
+    default: m.AccountAndRankingView,
+  }))
+)
+const CoopArenaView = lazy(() =>
+  import('./modes/CoopArenaView').then((m) => ({ default: m.CoopArenaView }))
+)
+const CreatorStudioView = lazy(() =>
+  import('./modes/CreatorStudioView').then((m) => ({
+    default: m.CreatorStudioView,
+  }))
+)
+const DailyBoardView = lazy(() =>
+  import('./modes/DailyBoardView').then((m) => ({ default: m.DailyBoardView }))
+)
+const DetectiveModeView = lazy(() =>
+  import('./modes/DetectiveModeView').then((m) => ({
+    default: m.DetectiveModeView,
+  }))
+)
+const LeaderboardsView = lazy(() =>
+  import('./modes/LeaderboardsView').then((m) => ({
+    default: m.LeaderboardsView,
+  }))
+)
+const ParallelRaceView = lazy(() =>
+  import('./modes/ParallelRaceView').then((m) => ({
+    default: m.ParallelRaceView,
+  }))
+)
+const QuickPlayView = lazy(() =>
+  import('./modes/QuickPlayView').then((m) => ({ default: m.QuickPlayView }))
+)
+const SabotageArenaView = lazy(() =>
+  import('./modes/SabotageArenaView').then((m) => ({
+    default: m.SabotageArenaView,
+  }))
+)
+const SenseiCoachView = lazy(() =>
+  import('./modes/SenseiCoachView').then((m) => ({ default: m.SenseiCoachView }))
+)
+const StoreView = lazy(() =>
+  import('./modes/StoreView').then((m) => ({ default: m.StoreView }))
+)
+const StoryModeView = lazy(() =>
+  import('./modes/StoryModeView').then((m) => ({ default: m.StoryModeView }))
+)
+const TournamentRoyaleView = lazy(() =>
+  import('./modes/TournamentRoyaleView').then((m) => ({
+    default: m.TournamentRoyaleView,
+  }))
+)
 
 interface NavItemConfig {
   id: AppTab
@@ -339,8 +383,17 @@ export function App() {
     }
   }
 
+  const cosmeticsContextValue = useMemo(
+    () => ({
+      environmentId: profile.equippedEnvironment,
+      ambientMood: profile.ambientMood ?? 'off',
+      ambientVisualsEnabled: profile.ambientVisualsEnabled ?? true,
+    }),
+    [profile.equippedEnvironment, profile.ambientMood, profile.ambientVisualsEnabled]
+  )
+
   return (
-    <div className="min-h-screen chess-studio-bg text-stone-100 flex flex-col lg:flex-row">
+    <div className="min-h-[100dvh] chess-studio-bg text-stone-100 flex flex-col lg:flex-row">
       {/* Feather-light living ambient atmosphere behind interactive surfaces */}
       <AmbientAtmosphereCanvas
         mood={profile.ambientMood ?? 'off'}
@@ -546,13 +599,7 @@ export function App() {
         </header>
 
         <main className="flex-1 max-w-[1400px] w-full mx-auto px-3 sm:px-4 pt-3.5 pb-28 lg:pb-6">
-          <CosmeticsContext.Provider
-            value={{
-              environmentId: profile.equippedEnvironment,
-              ambientMood: profile.ambientMood ?? 'off',
-              ambientVisualsEnabled: profile.ambientVisualsEnabled ?? true,
-            }}
-          >
+          <CosmeticsContext.Provider value={cosmeticsContextValue}>
           {/* Warm Streak Shield Auto-Save Notice */}
           {lastStreakShieldSaved && (
             <div
@@ -936,6 +983,22 @@ export function App() {
             </div>
           )}
 
+          {activeTab !== 'hub' && (
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="rc-card p-6 sm:p-8 flex items-center justify-center gap-3 text-xs font-bold text-stone-300"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="w-4 h-4 rounded-full border-2 border-[#81b64c] border-t-transparent animate-spin"
+                  />
+                  <span>Preparing studio board…</span>
+                </div>
+              }
+            >
           {activeTab === 'story' && (
             <StoryModeView
               skinId={profile.equippedSkin}
@@ -1169,6 +1232,8 @@ export function App() {
               onChangeViewMode={setBoardViewMode}
             />
           )}
+            </Suspense>
+          )}
           </CosmeticsContext.Provider>
         </main>
       </div>
@@ -1262,7 +1327,7 @@ export function App() {
             role="dialog"
             aria-label="All Re:Chess Modes and Stats"
             data-testid="mobile-modes-drawer"
-            className="fixed inset-x-0 bottom-0 z-50 rounded-t-3xl max-h-[85vh] flex flex-col rc-card shadow-2xl pb-safe overflow-hidden"
+            className="fixed inset-x-0 bottom-0 z-50 rounded-t-3xl max-h-[85dvh] flex flex-col rc-card shadow-2xl pb-safe overflow-hidden"
           >
             {/* Drag Pill */}
             <div className="flex justify-center pt-2.5 pb-1 shrink-0">
@@ -1290,7 +1355,7 @@ export function App() {
             </div>
 
             {/* Scrollable Body */}
-            <div className="overflow-y-auto px-3.5 py-3.5 pb-6 space-y-4">
+            <div className="overflow-y-auto overscroll-contain px-3.5 py-3.5 pb-6 space-y-4">
               {/* Quick Player Stats Strip */}
               <div className="grid grid-cols-3 gap-2">
                 <button

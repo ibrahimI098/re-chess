@@ -428,16 +428,18 @@ export function SenseiCoachView({
         onChangeViewMode={onChangeViewMode}
         ghostOverlayDefault={ghostOverlayDefault}
         onToggleGhostDefault={onToggleGhostDefault}
-        coinReward={wasClaimedBeforeSolve ? 0 : 90}
+        coinReward={customFen || wasClaimedBeforeSolve ? 0 : 90}
         modeLabel="Sensei Coach"
         playerDisplayName={playerDisplayName}
         architectTitle={architectTitle}
         isNewPersonalBest={newPbKey === studySeed}
         onFlowStreak={onFlowStreak}
         extraSolveBadge={
-          wasClaimedBeforeSolve
-            ? 'Practice Re-solve (Study Already Claimed)'
-            : 'Pure Strategic Harmony!'
+          customFen
+            ? 'Practice Study — Demo Position'
+            : wasClaimedBeforeSolve
+              ? 'Practice Re-solve (Study Already Claimed)'
+              : 'Pure Strategic Harmony!'
         }
         hideHandHoldingHints={true}
         extraRightPanel={diagnosticPanel}
@@ -450,6 +452,7 @@ export function SenseiCoachView({
           }
         }}
         onSolved={(stats) => {
+          if (customFen) return
           const isPb =
             onRecordPersonalBest?.(
               `sensei-${studySeed}`,

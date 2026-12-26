@@ -1,5 +1,5 @@
 import type { Color, PieceSymbol } from 'chess.js'
-import { useId } from 'react'
+import { memo, useId } from 'react'
 import { getPieceSkin } from '../../config/cosmetics'
 import type { PieceSkinId } from '../../types/game'
 
@@ -293,7 +293,7 @@ function renderPieceGeometry(
   )
 }
 
-export function ChessPieceSvg({
+export const ChessPieceSvg = memo(function ChessPieceSvg({
   piece,
   color,
   skinId = 'staunton',
@@ -408,4 +408,4 @@ export function ChessPieceSvg({
       )}
     </svg>
   )
-}
+})

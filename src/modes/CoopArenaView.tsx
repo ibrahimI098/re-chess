@@ -53,6 +53,7 @@ import type {
   TargetMode,
   VfxId,
 } from '../types/game'
+import { copyTextSafely } from '../utils/clipboard'
 import { haptics } from '../utils/haptics'
 
 interface CoopArenaViewProps {
@@ -221,8 +222,15 @@ export function CoopArenaView({
   const boardSizeClass =
     viewMode === '3d'
       ? 'w-full max-w-[780px]'
-      : 'w-full max-w-[min(660px,calc(100vh-11rem))]'
+      : 'w-full max-w-[min(660px,calc(100dvh-11rem))]'
   const [copiedCode, setCopiedCode] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
   const karmaReward = isSilentHard ? 75 : 40
   const coinReward = isSilentHard ? 130 : 80
 
@@ -737,7 +745,10 @@ export function CoopArenaView({
         void updateMultiplayerRoom(roomState.roomCode, (prev) => ({
           ...prev,
           mentorPing: ping,
-          chatMessages: [...(prev.chatMessages ?? []), { sender: profile.displayName, text: ping.message, ts: Date.now() }],
+          chatMessages: [
+            ...(prev.chatMessages ?? []),
+            { sender: profile.displayName, text: ping.message, ts: Date.now() },
+          ].slice(-30),
         }))
       }
     } else {
@@ -757,7 +768,10 @@ export function CoopArenaView({
     if (partnerMode === 'room' && roomState) {
       void updateMultiplayerRoom(roomState.roomCode, (prev) => ({
         ...prev,
-        chatMessages: [...(prev.chatMessages ?? []), { sender: profile.displayName, text, ts: Date.now() }],
+        chatMessages: [
+          ...(prev.chatMessages ?? []),
+          { sender: profile.displayName, text, ts: Date.now() },
+        ].slice(-30),
       }))
     }
   }
@@ -1017,11 +1031,13 @@ export function CoopArenaView({
                 {roomState.roomCode}
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     soundEffects.playUiClick()
-                    void navigator.clipboard?.writeText(roomState.roomCode)
-                    setCopiedCode(true)
-                    setTimeout(() => setCopiedCode(false), 1800)
+                    const ok = await copyTextSafely(roomState.roomCode)
+                    if (ok) {
+                      setCopiedCode(true)
+                      setTimeout(() => setCopiedCode(false), 1800)
+                    }
                   }}
                   aria-label="Copy co-op room code"
                   className="inline-flex items-center gap-1 cursor-pointer text-[10px] px-1.5 py-1 rounded hover:bg-sky-500/15"

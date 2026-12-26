@@ -590,6 +590,14 @@ export class AmbientSoundscapeEngine {
     }
     layer.timers.clear()
 
+    // Cap simultaneous crossfading layers to <= 2 to prevent WebAudio node exhaustion on rapid toggles
+    while (this.fadingLayers.size >= 2) {
+      const oldest = this.fadingLayers.values().next().value as ActiveSoundscapeLayer | undefined
+      if (!oldest) break
+      this.fadingLayers.delete(oldest)
+      this.teardownLayerImmediately(oldest)
+    }
+
     this.fadingLayers.add(layer)
 
     try {

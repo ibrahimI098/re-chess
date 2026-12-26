@@ -177,6 +177,14 @@ function getAudioContextCtor(): typeof AudioContext | null {
   )
 }
 
+const MAX_ACTIVE_VOICES = 24
+
+interface ActiveVoiceHandle {
+  source: AudioScheduledSourceNode
+  nodes: AudioNode[]
+  endTime: number
+}
+
 /**
  * Procedural, material-adaptive WebAudio foley synthesizer for Re:Chess.
  * Strictly zero music or melodies — every cue is crafted from filtered noise
@@ -190,6 +198,8 @@ export class SoundEngine {
   private volume = 0.75
   private surface: BoardSurface = 'wood'
   private jitterStep = 0
+  private cueLastPlayedAt = new Map<string, number>()
+  private activeVoices: ActiveVoiceHandle[] = []
 
   setMuted(muted: boolean): void {
     this.muted = Boolean(muted)
@@ -239,6 +249,13 @@ export class SoundEngine {
       const src = ctx.createBufferSource()
       src.buffer = buffer
       src.connect(ctx.destination)
+      src.onended = () => {
+        try {
+          src.disconnect()
+        } catch {
+          // Ignore disconnect errors
+        }
+      }
       src.start(0)
     } catch {
       // Safe no-op in restricted/headless environments
@@ -246,6 +263,11 @@ export class SoundEngine {
   }
 
   dispose(): void {
+    for (const voice of this.activeVoices) {
+      this.teardownVoice(voice, true)
+    }
+    this.activeVoices = []
+    this.cueLastPlayedAt.clear()
     try {
       if (this.masterGain) {
         this.masterGain.disconnect()
@@ -262,6 +284,60 @@ export class SoundEngine {
       this.ctx = null
       this.masterGain = null
       this.noiseBuffer = null
+    }
+  }
+
+  private teardownVoice(voice: ActiveVoiceHandle, stopSource: boolean): void {
+    if (stopSource) {
+      try {
+        voice.source.stop()
+      } catch {
+        // Already stopped
+      }
+    }
+    try {
+      voice.source.onended = null
+    } catch {
+      // Ignore
+    }
+    try {
+      voice.source.disconnect()
+    } catch {
+      // Ignore
+    }
+    for (const node of voice.nodes) {
+      try {
+        node.disconnect()
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  private registerVoice(
+    ctx: AudioContext,
+    source: AudioScheduledSourceNode,
+    nodes: AudioNode[],
+    endTime: number
+  ): void {
+    const now = ctx.currentTime
+    if (this.activeVoices.length > 0) {
+      this.activeVoices = this.activeVoices.filter((v) => v.endTime > now)
+    }
+    while (this.activeVoices.length >= MAX_ACTIVE_VOICES) {
+      const oldest = this.activeVoices.shift()
+      if (oldest) {
+        this.teardownVoice(oldest, true)
+      }
+    }
+    const handle: ActiveVoiceHandle = { source, nodes, endTime }
+    this.activeVoices.push(handle)
+    source.onended = () => {
+      const idx = this.activeVoices.indexOf(handle)
+      if (idx >= 0) {
+        this.activeVoices.splice(idx, 1)
+      }
+      this.teardownVoice(handle, false)
     }
   }
 
@@ -402,8 +478,10 @@ export class SoundEngine {
     filter.connect(gain)
     gain.connect(out)
 
+    const endTime = opts.startTime + opts.duration + 0.025
+    this.registerVoice(ctx, src, [filter, gain], endTime)
     src.start(opts.startTime, offset, opts.duration + 0.02)
-    src.stop(opts.startTime + opts.duration + 0.025)
+    src.stop(endTime)
   }
 
   private scheduleResonantPulse(
@@ -437,19 +515,23 @@ export class SoundEngine {
     gain.gain.linearRampToValueAtTime(Math.max(0.0002, opts.gainPeak), opts.startTime + attack)
     gain.gain.exponentialRampToValueAtTime(0.0001, opts.startTime + Math.max(attack + 0.005, opts.duration))
 
+    const ownedNodes: AudioNode[] = [gain]
     if (opts.filterFreq !== undefined) {
       const filter = ctx.createBiquadFilter()
       filter.type = opts.filterType ?? 'lowpass'
       filter.frequency.setValueAtTime(opts.filterFreq, opts.startTime)
       osc.connect(filter)
       filter.connect(gain)
+      ownedNodes.push(filter)
     } else {
       osc.connect(gain)
     }
 
     gain.connect(out)
+    const endTime = opts.startTime + opts.duration + 0.025
+    this.registerVoice(ctx, osc, ownedNodes, endTime)
     osc.start(opts.startTime)
-    osc.stop(opts.startTime + opts.duration + 0.025)
+    osc.stop(endTime)
   }
 
   private playSurfaceImpact(

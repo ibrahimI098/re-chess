@@ -1,19 +1,35 @@
-import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore'
 import type { Color } from 'chess.js'
 import type { MultiplayerRoomState, PieceSkinId } from '../types/game'
-import { getFirebaseServices } from './firebaseClient'
+import { getActiveFirebaseConfig, loadFirebaseServices } from './firebaseClient'
 
 const LOCAL_ROOMS_PREFIX = 'rechess_room_'
 const CHANNEL_NAME = 'rechess_rooms_v1'
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+const ROOM_CODE_RE = /^RC-[A-Z2-9]{4,8}$/
+const MAX_LOCAL_ROOMS = 15
+const MAX_ROOM_CHAT_MESSAGES = 30
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 const TAB_SENDER_ID = `tab-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  if (typeof val !== 'object' || val === null || Array.isArray(val)) return false
+  const proto = Object.getPrototypeOf(val)
+  return proto === Object.prototype || proto === null
+}
+
+function safeJsonParse(raw: string): unknown {
+  return JSON.parse(raw, (key, value) => (FORBIDDEN_KEYS.has(key) ? undefined : value))
+}
 
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefinedDeep(item)) as unknown as T
   }
-  if (value !== null && typeof value === 'object') {
+  if (isPlainObject(value)) {
     const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_KEYS.has(k)) continue
       if (v !== undefined) {
         out[k] = stripUndefinedDeep(v)
       }
@@ -23,11 +39,24 @@ function stripUndefinedDeep<T>(value: T): T {
   return value
 }
 
+export function isValidRoomCode(rawCode: string): boolean {
+  if (typeof rawCode !== 'string') return false
+  return ROOM_CODE_RE.test(rawCode.trim().toUpperCase())
+}
+
 export function generateRoomCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const len = 6
+  const bytes = new Uint8Array(len)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < len; i++) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
   let out = 'RC-'
-  for (let i = 0; i < 4; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)]
+  for (let i = 0; i < len; i++) {
+    out += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length]
   }
   return out
 }
@@ -41,27 +70,70 @@ function sanitizeRoomForRules(room: MultiplayerRoomState): MultiplayerRoomState 
       chatMessages: [],
     }
   }
+  if (Array.isArray(room.chatMessages) && room.chatMessages.length > MAX_ROOM_CHAT_MESSAGES) {
+    return {
+      ...room,
+      chatMessages: room.chatMessages.slice(-MAX_ROOM_CHAT_MESSAGES),
+    }
+  }
   return room
 }
 
-function readLocalRoom(roomCode: string): MultiplayerRoomState | null {
+function pruneLocalRooms(keepKey?: string): void {
   try {
-    const raw = localStorage.getItem(`${LOCAL_ROOMS_PREFIX}${roomCode.toUpperCase()}`)
+    if (typeof localStorage === 'undefined') return
+    const entries: Array<{ key: string; updatedAt: number }> = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (!key || !key.startsWith(LOCAL_ROOMS_PREFIX)) continue
+      let updatedAt = 0
+      try {
+        const raw = localStorage.getItem(key)
+        if (raw) {
+          const parsed = safeJsonParse(raw)
+          if (isPlainObject(parsed) && typeof parsed.updatedAt === 'number') {
+            updatedAt = parsed.updatedAt
+          }
+        }
+      } catch {
+        // Treat corrupt rooms as oldest for eviction
+      }
+      entries.push({ key, updatedAt })
+    }
+    if (entries.length <= MAX_LOCAL_ROOMS) return
+    entries.sort((a, b) => b.updatedAt - a.updatedAt)
+    const toRemove = entries.slice(MAX_LOCAL_ROOMS)
+    for (const item of toRemove) {
+      if (item.key !== keepKey) {
+        localStorage.removeItem(item.key)
+      }
+    }
+  } catch {
+    // Ignore storage enumeration limits
+  }
+}
+
+function readLocalRoom(roomCode: string): MultiplayerRoomState | null {
+  const normalized = roomCode.trim().toUpperCase()
+  if (!ROOM_CODE_RE.test(normalized)) return null
+  try {
+    const raw = localStorage.getItem(`${LOCAL_ROOMS_PREFIX}${normalized}`)
     if (!raw) return null
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    return parsed as MultiplayerRoomState
+    const parsed = safeJsonParse(raw)
+    if (!isPlainObject(parsed)) return null
+    return parsed as unknown as MultiplayerRoomState
   } catch {
     return null
   }
 }
 
 function writeLocalRoom(room: MultiplayerRoomState) {
+  const normalized = room.roomCode.trim().toUpperCase()
+  if (!ROOM_CODE_RE.test(normalized)) return
+  const storageKey = `${LOCAL_ROOMS_PREFIX}${normalized}`
   try {
-    localStorage.setItem(
-      `${LOCAL_ROOMS_PREFIX}${room.roomCode.toUpperCase()}`,
-      JSON.stringify(room)
-    )
+    localStorage.setItem(storageKey, JSON.stringify(stripUndefinedDeep(room)))
+    pruneLocalRooms(storageKey)
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel(CHANNEL_NAME)
       ch.postMessage({ type: 'room-update', senderId: TAB_SENDER_ID, room })
@@ -72,11 +144,61 @@ function writeLocalRoom(room: MultiplayerRoomState) {
   }
 }
 
+function buildJoinedRoomState(
+  existing: MultiplayerRoomState,
+  player: {
+    uid: string
+    name: string
+    elo: number
+    side?: Color
+    equippedSkin?: PieceSkinId
+  }
+): MultiplayerRoomState | null {
+  if (FORBIDDEN_KEYS.has(player.uid) || !player.uid.trim()) return null
+
+  const alreadyInRoom = Object.prototype.hasOwnProperty.call(existing.players, player.uid)
+  const playerCount = Object.keys(existing.players).length
+  if (!alreadyInRoom && existing.mode !== 'royale' && playerCount >= 2) {
+    return null
+  }
+
+  const hostTotalCount =
+    Object.values(existing.players).find(
+      (p) => typeof p.totalCount === 'number' && p.totalCount > 0
+    )?.totalCount ?? 4
+
+  const prior = alreadyInRoom ? existing.players[player.uid] : undefined
+
+  return stripUndefinedDeep(
+    sanitizeRoomForRules({
+      ...existing,
+      players: {
+        ...existing.players,
+        [player.uid]: {
+          uid: player.uid,
+          name: player.name,
+          elo: player.elo,
+          side: player.side ?? prior?.side ?? 'b',
+          equippedSkin: player.equippedSkin ?? prior?.equippedSkin ?? 'staunton',
+          matchedCount: prior?.matchedCount ?? 0,
+          totalCount: prior?.totalCount ?? hostTotalCount,
+          proximityPoints: prior?.proximityPoints ?? 0,
+          moves: prior?.moves ?? 0,
+          ...(prior?.finishedMs !== undefined ? { finishedMs: prior.finishedMs } : {}),
+        },
+      },
+      updatedAt: Date.now(),
+    })
+  )
+}
+
 export async function createMultiplayerRoom(
   initial: Omit<MultiplayerRoomState, 'roomCode' | 'updatedAt'> & { roomCode?: string }
 ): Promise<MultiplayerRoomState> {
-  const roomCode = (initial.roomCode ?? generateRoomCode()).toUpperCase()
-  const room = stripUndefinedDeep(
+  const requested = initial.roomCode?.trim().toUpperCase()
+  let roomCode = requested && ROOM_CODE_RE.test(requested) ? requested : generateRoomCode()
+
+  let room = stripUndefinedDeep(
     sanitizeRoomForRules({
       ...initial,
       roomCode,
@@ -84,17 +206,43 @@ export async function createMultiplayerRoom(
     })
   )
 
-  writeLocalRoom(room)
-
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.db) {
-    try {
-      await setDoc(doc(services.db, 'rooms', roomCode), room)
-    } catch {
-      // Fallback gracefully to local broadcast
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
+    const db = services.db
+    const { doc, runTransaction } = services.sdk.firestore
+    const maxAttempts = requested ? 1 : 4
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const candidateCode = attempt === 0 ? roomCode : generateRoomCode()
+        const candidateRoom = stripUndefinedDeep(
+          sanitizeRoomForRules({
+            ...initial,
+            roomCode: candidateCode,
+            updatedAt: Date.now(),
+          })
+        )
+        const roomRef = doc(db, 'rooms', candidateCode)
+        const created = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(roomRef)
+          if (snap.exists()) {
+            return false
+          }
+          tx.set(roomRef, candidateRoom)
+          return true
+        })
+        if (created) {
+          roomCode = candidateCode
+          room = candidateRoom
+          break
+        }
+      } catch {
+        // Fallback gracefully to local broadcast
+        break
+      }
     }
   }
 
+  writeLocalRoom(room)
   return room
 }
 
@@ -109,63 +257,40 @@ export async function joinMultiplayerRoom(
   }
 ): Promise<MultiplayerRoomState | null> {
   const roomCode = rawRoomCode.trim().toUpperCase()
-  if (!roomCode) return null
+  if (!ROOM_CODE_RE.test(roomCode)) return null
+  if (FORBIDDEN_KEYS.has(player.uid) || !player.uid.trim()) return null
 
-  const services = getFirebaseServices()
-  let existing: MultiplayerRoomState | null = null
-
-  if (services.mode === 'firebase-cloud' && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
+    const db = services.db
+    const { doc, runTransaction } = services.sdk.firestore
     try {
-      const snap = await getDoc(doc(services.db, 'rooms', roomCode))
-      if (snap.exists()) {
-        existing = snap.data() as MultiplayerRoomState
+      const roomRef = doc(db, 'rooms', roomCode)
+      const txResult = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(roomRef)
+        if (!snap.exists()) return null
+        const existing = snap.data() as MultiplayerRoomState
+        const updated = buildJoinedRoomState(existing, player)
+        if (!updated) return null
+        tx.set(roomRef, updated, { merge: true })
+        return updated
+      })
+      if (txResult) {
+        writeLocalRoom(txResult)
+        return txResult
       }
     } catch {
       // Fall back to local cache
     }
   }
 
-  if (!existing) {
-    existing = readLocalRoom(roomCode)
-  }
-  if (!existing) return null
+  const localExisting = readLocalRoom(roomCode)
+  if (!localExisting) return null
 
-  const hostTotalCount =
-    Object.values(existing.players).find(
-      (p) => typeof p.totalCount === 'number' && p.totalCount > 0
-    )?.totalCount ?? 4
-
-  const updated = stripUndefinedDeep(
-    sanitizeRoomForRules({
-      ...existing,
-      players: {
-        ...existing.players,
-        [player.uid]: {
-          uid: player.uid,
-          name: player.name,
-          elo: player.elo,
-          side: player.side ?? 'b',
-          equippedSkin: player.equippedSkin ?? 'staunton',
-          matchedCount: 0,
-          totalCount: existing.players[player.uid]?.totalCount ?? hostTotalCount,
-          proximityPoints: 0,
-          moves: 0,
-        },
-      },
-      updatedAt: Date.now(),
-    })
-  )
+  const updated = buildJoinedRoomState(localExisting, player)
+  if (!updated) return null
 
   writeLocalRoom(updated)
-
-  if (services.mode === 'firebase-cloud' && services.db) {
-    try {
-      await setDoc(doc(services.db, 'rooms', roomCode), updated, { merge: true })
-    } catch {
-      // Ignore network limits
-    }
-  }
-
   return updated
 }
 
@@ -174,21 +299,38 @@ export async function updateMultiplayerRoom(
   updater: (prev: MultiplayerRoomState) => MultiplayerRoomState
 ): Promise<MultiplayerRoomState | null> {
   const roomCode = rawRoomCode.trim().toUpperCase()
-  const services = getFirebaseServices()
-  let current: MultiplayerRoomState | null = null
+  if (!ROOM_CODE_RE.test(roomCode)) return null
 
-  if (services.mode === 'firebase-cloud' && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
+    const db = services.db
+    const { doc, runTransaction } = services.sdk.firestore
     try {
-      const snap = await getDoc(doc(services.db, 'rooms', roomCode))
-      if (snap.exists()) current = snap.data() as MultiplayerRoomState
+      const roomRef = doc(db, 'rooms', roomCode)
+      const txResult = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(roomRef)
+        if (!snap.exists()) return null
+        const current = snap.data() as MultiplayerRoomState
+        const next = stripUndefinedDeep(
+          sanitizeRoomForRules({
+            ...updater(current),
+            roomCode,
+            updatedAt: Date.now(),
+          })
+        )
+        tx.set(roomRef, next, { merge: true })
+        return next
+      })
+      if (txResult) {
+        writeLocalRoom(txResult)
+        return txResult
+      }
     } catch {
-      // Fall back to local cache if remote fetch fails
+      // Fall back to local cache if remote transaction fails
     }
   }
 
-  if (!current) {
-    current = readLocalRoom(roomCode)
-  }
+  const current = readLocalRoom(roomCode)
   if (!current) return null
 
   const next = stripUndefinedDeep(
@@ -200,15 +342,6 @@ export async function updateMultiplayerRoom(
   )
 
   writeLocalRoom(next)
-
-  if (services.mode === 'firebase-cloud' && services.db) {
-    try {
-      await setDoc(doc(services.db, 'rooms', roomCode), next, { merge: true })
-    } catch {
-      // Ignore
-    }
-  }
-
   return next
 }
 
@@ -217,26 +350,41 @@ export function subscribeToMultiplayerRoom(
   onChange: (state: MultiplayerRoomState) => void
 ): () => void {
   const roomCode = rawRoomCode.trim().toUpperCase()
-  const unsubs: Array<() => void> = []
+  if (!ROOM_CODE_RE.test(roomCode)) {
+    return () => {}
+  }
 
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.db) {
-    try {
-      const unsubFb = onSnapshot(
-        doc(services.db, 'rooms', roomCode),
-        (snap) => {
-          if (snap.exists()) {
-            onChange(sanitizeRoomForRules(snap.data() as MultiplayerRoomState))
+  const unsubs: Array<() => void> = []
+  let disposed = false
+
+  if (getActiveFirebaseConfig()) {
+    void (async () => {
+      const services = await loadFirebaseServices()
+      if (disposed || services.mode !== 'firebase-cloud' || !services.db || !services.sdk) {
+        return
+      }
+      try {
+        const { doc, onSnapshot } = services.sdk.firestore
+        const unsubFb = onSnapshot(
+          doc(services.db, 'rooms', roomCode),
+          (snap) => {
+            if (!disposed && snap.exists()) {
+              onChange(sanitizeRoomForRules(snap.data() as MultiplayerRoomState))
+            }
+          },
+          () => {
+            // Gracefully tolerate Firestore permission or network snapshot errors
           }
-        },
-        () => {
-          // Gracefully tolerate Firestore permission or network snapshot errors
+        )
+        if (disposed) {
+          unsubFb()
+        } else {
+          unsubs.push(unsubFb)
         }
-      )
-      unsubs.push(unsubFb)
-    } catch {
-      // Ignore listener setup error
-    }
+      } catch {
+        // Ignore listener setup error
+      }
+    })()
   }
 
   if (typeof BroadcastChannel !== 'undefined') {
@@ -256,9 +404,9 @@ export function subscribeToMultiplayerRoom(
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === `${LOCAL_ROOMS_PREFIX}${roomCode}` && ev.newValue) {
         try {
-          const parsed = JSON.parse(ev.newValue) as unknown
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            onChange(sanitizeRoomForRules(parsed as MultiplayerRoomState))
+          const parsed = safeJsonParse(ev.newValue)
+          if (isPlainObject(parsed)) {
+            onChange(sanitizeRoomForRules(parsed as unknown as MultiplayerRoomState))
           }
         } catch {
           // Ignore malformed storage
@@ -270,6 +418,7 @@ export function subscribeToMultiplayerRoom(
   }
 
   return () => {
+    disposed = true
     for (const fn of unsubs) fn()
   }
 }

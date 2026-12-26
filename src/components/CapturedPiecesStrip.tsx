@@ -1,4 +1,5 @@
 import { Chess, type Color, type PieceSymbol } from 'chess.js'
+import { memo, useMemo } from 'react'
 import type { PieceSkinId } from '../types/game'
 import { ChessPieceSvg } from './pieces/ChessPieceSvg'
 
@@ -86,14 +87,19 @@ export interface CapturedPiecesStripProps {
   className?: string
 }
 
-export function CapturedPiecesStrip({
+export const CapturedPiecesStrip = memo(function CapturedPiecesStrip({
   chess,
   side,
   whiteSkinId = 'staunton',
   blackSkinId = 'staunton',
   className = '',
 }: CapturedPiecesStripProps) {
-  const { capturedByWhite, capturedByBlack, materialDiff } = computeCapturedPieces(chess)
+  const fen = chess.fen()
+  const { capturedByWhite, capturedByBlack, materialDiff } = useMemo(
+    () => computeCapturedPieces(chess),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fen]
+  )
 
   const capturedPieces = side === 'w' ? capturedByWhite : capturedByBlack
   const capturedColor: Color = side === 'w' ? 'b' : 'w'
@@ -143,4 +149,4 @@ export function CapturedPiecesStrip({
       )}
     </div>
   )
-}
+})

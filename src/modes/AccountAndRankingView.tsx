@@ -20,7 +20,7 @@ import {
   Unlink,
   UserPlus,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { ArchitectPassport } from '../components/ArchitectPassport'
 import { DualBoardArena } from '../components/DualBoardArena'
@@ -54,7 +54,8 @@ import {
 } from '../services/eloSyncService'
 import {
   clearCustomFirebaseConfig,
-  getFirebaseServices,
+  getActiveFirebaseConfig,
+  loadFirebaseServices,
   parseFirebaseConfigSnippet,
   saveCustomFirebaseConfig,
 } from '../services/firebaseClient'
@@ -68,6 +69,7 @@ import type {
   PlayerProfile,
   VfxId,
 } from '../types/game'
+import { copyTextSafely } from '../utils/clipboard'
 
 interface AccountAndRankingViewProps {
   profile: PlayerProfile
@@ -111,29 +113,168 @@ function formatEloSourceLabel(source: EloSource): string {
 const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{userId} {
-      allow read: if true;
-      allow write: if request.auth != null && request.auth.uid == userId;
+    function isSignedIn() {
+      return request.auth != null;
     }
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+    function validName(s) {
+      return s is string && s.size() >= 1 && s.size() <= 40;
+    }
+    function validElo(n) {
+      return n is int && n >= 400 && n <= 3000;
+    }
+    function validCount(n) {
+      return n is int && n >= 0 && n <= 100000;
+    }
+    function validEloSource(s) {
+      return s in ['uncalibrated', 'placement-test', 'chess.com', 'lichess'];
+    }
+    function validRoomCode(code) {
+      return code.matches('^RC-[A-Z2-9]{4,8}$');
+    }
+    function validRoomShape(data, code) {
+      return data.keys().hasOnly([
+          'roomCode', 'mode', 'seed', 'plyCount', 'targetMode',
+          'raceRule', 'coopDifficulty', 'sharedFen', 'sharedSanHistory',
+          'mentorPing', 'chatMessages', 'players', 'updatedAt'
+        ])
+        && data.roomCode == code
+        && data.mode in ['race', 'coop', 'royale']
+        && data.seed is string && data.seed.size() >= 1 && data.seed.size() <= 80
+        && data.plyCount is int && data.plyCount >= 1 && data.plyCount <= 60
+        && data.targetMode in ['lit-cells', 'spotlight', 'full-board']
+        && data.players is map && data.players.size() >= 1
+        && ((data.mode == 'royale' && data.players.size() <= 32) || data.players.size() <= 2)
+        && data.updatedAt is int
+        && (!('sharedFen' in data) || (data.sharedFen is string && data.sharedFen.size() <= 120))
+        && (!('sharedSanHistory' in data) || (data.sharedSanHistory is list && data.sharedSanHistory.size() <= 200))
+        && (!('chatMessages' in data) || (
+          data.chatMessages is list && data.chatMessages.size() <= 50
+          && (data.coopDifficulty != 'hard' || data.chatMessages.size() == 0)
+        ))
+        && (!('mentorPing' in data) || data.mentorPing == null || data.coopDifficulty != 'hard');
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && validName(request.resource.data.displayName)
+        && validElo(request.resource.data.competitiveElo)
+        && validEloSource(request.resource.data.eloSource)
+        && request.resource.data.coins is int && request.resource.data.coins >= 0 && request.resource.data.coins <= 1000000
+        && validCount(request.resource.data.mentorKarma)
+        && request.resource.data.keys().size() <= 60
+        && (!('customBlueprints' in request.resource.data) || request.resource.data.customBlueprints.size() <= 50);
+      allow delete: if isOwner(userId);
+    }
+
     match /leaderboard_elo/{userId} {
       allow read: if true;
-      allow write: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if isOwner(userId)
+        && request.resource.data.keys().hasOnly([
+          'uid', 'displayName', 'elo', 'eloSource', 'puzzlesSolved', 'sabotageWins', 'mentorKarma'
+        ])
+        && request.resource.data.uid == userId
+        && validName(request.resource.data.displayName)
+        && validElo(request.resource.data.elo)
+        && validEloSource(request.resource.data.eloSource)
+        && validCount(request.resource.data.puzzlesSolved)
+        && validCount(request.resource.data.sabotageWins)
+        && validCount(request.resource.data.mentorKarma);
+      allow delete: if isOwner(userId);
     }
+
     match /daily_scores/{dailyKey}/entries/{userId} {
       allow read: if true;
-      allow write: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if isOwner(userId)
+        && dailyKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}-(easy|standard|master)$')
+        && request.resource.data.keys().hasOnly([
+          'uid', 'displayName', 'elo', 'eloSource', 'puzzlesSolved',
+          'sabotageWins', 'mentorKarma', 'moves', 'elapsedMs'
+        ])
+        && request.resource.data.uid == userId
+        && validName(request.resource.data.displayName)
+        && validElo(request.resource.data.elo)
+        && validEloSource(request.resource.data.eloSource)
+        && validCount(request.resource.data.puzzlesSolved)
+        && validCount(request.resource.data.sabotageWins)
+        && validCount(request.resource.data.mentorKarma)
+        && request.resource.data.moves is int && request.resource.data.moves >= 1 && request.resource.data.moves <= 200
+        && request.resource.data.elapsedMs is int && request.resource.data.elapsedMs >= 200 && request.resource.data.elapsedMs <= 86400000;
+      allow delete: if isOwner(userId);
     }
+
     match /claimed_chess_accounts/{claimKey} {
-      allow read: if true;
-      allow create: if request.auth != null && request.resource.data.ownerUid == request.auth.uid;
-      allow update, delete: if request.auth != null && resource.data.ownerUid == request.auth.uid;
+      allow get: if true;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'claimKey', 'platform', 'username', 'ownerUid',
+          'ownerDisplayName', 'rating', 'verificationMethod', 'claimedAt'
+        ])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.platform in ['chess.com', 'lichess']
+        && request.resource.data.username is string
+        && request.resource.data.username.matches('^[A-Za-z0-9_-]{2,30}$')
+        && claimKey == request.resource.data.platform + ':' + request.resource.data.username.lower()
+        && request.resource.data.claimKey == claimKey
+        && validName(request.resource.data.ownerDisplayName)
+        && request.resource.data.rating is int && request.resource.data.rating >= 100 && request.resource.data.rating <= 3500
+        && request.resource.data.verificationMethod in ['chesscom-profile-code', 'lichess-oauth', 'lichess-profile-code']
+        && request.resource.data.claimedAt is string && request.resource.data.claimedAt.size() <= 40;
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.claimKey == resource.data.claimKey
+        && request.resource.data.platform == resource.data.platform
+        && request.resource.data.username == resource.data.username
+        && request.resource.data.keys().hasOnly([
+          'claimKey', 'platform', 'username', 'ownerUid',
+          'ownerDisplayName', 'rating', 'verificationMethod', 'claimedAt'
+        ])
+        && validName(request.resource.data.ownerDisplayName)
+        && request.resource.data.rating is int && request.resource.data.rating >= 100 && request.resource.data.rating <= 3500
+        && request.resource.data.verificationMethod in ['chesscom-profile-code', 'lichess-oauth', 'lichess-profile-code']
+        && request.resource.data.claimedAt is string && request.resource.data.claimedAt.size() <= 40;
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
     }
+
     match /rooms/{roomCode} {
-      allow read: if true;
-      allow create, update: if request.auth != null;
+      allow get: if isSignedIn() && validRoomCode(roomCode);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && validRoomCode(roomCode)
+        && validRoomShape(request.resource.data, roomCode)
+        && request.resource.data.players.keys().hasOnly([request.auth.uid])
+        && request.resource.data.players[request.auth.uid].uid == request.auth.uid;
+      allow update: if isSignedIn()
+        && validRoomCode(roomCode)
+        && validRoomShape(request.resource.data, roomCode)
+        && request.resource.data.roomCode == resource.data.roomCode
+        && request.resource.data.mode == resource.data.mode
+        && (!('coopDifficulty' in resource.data) || request.resource.data.coopDifficulty == resource.data.coopDifficulty)
+        && (
+          (request.auth.uid in resource.data.players.keys())
+          || (
+            resource.data.players.size() < 2
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['players', 'updatedAt'])
+            && request.resource.data.players.diff(resource.data.players).affectedKeys().hasOnly([request.auth.uid])
+            && request.resource.data.players[request.auth.uid].uid == request.auth.uid
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }`
+
+const WARMUP_KEY_PREFIX = 'rechess_warmup_'
 
 function getLocalDateKey(): string {
   const d = new Date()
@@ -141,6 +282,45 @@ function getLocalDateKey(): string {
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
+}
+
+function pruneStaleWarmupKeys(todayKey: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const staleKeys: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(WARMUP_KEY_PREFIX) && k !== todayKey) {
+        staleKeys.push(k)
+      }
+    }
+    for (const k of staleKeys) {
+      localStorage.removeItem(k)
+    }
+  } catch {
+    // Ignore storage errors in private/restricted browser modes
+  }
+}
+
+function readDailyWarmupCount(todayKey: string): number | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(todayKey)
+    const parsed = Number(raw ?? '0')
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0
+  } catch {
+    return null
+  }
+}
+
+function writeDailyWarmupCount(todayKey: string, count: number): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    pruneStaleWarmupKeys(todayKey)
+    localStorage.setItem(todayKey, String(count))
+  } catch {
+    // Ignore quota or restricted storage errors
+  }
 }
 
 export function AccountAndRankingView({
@@ -159,10 +339,12 @@ export function AccountAndRankingView({
   onEquipTitle,
 }: AccountAndRankingViewProps) {
   const [fbTick, setFbTick] = useState(0)
-  const services = useMemo(() => {
+  const activeFirebaseConfig = useMemo(() => {
     void fbTick
-    return getFirebaseServices()
+    return getActiveFirebaseConfig()
   }, [fbTick])
+  const isFirebaseCloud = Boolean(activeFirebaseConfig)
+  const activeProjectId = activeFirebaseConfig?.projectId
 
   // Auth form state
   const [authTab, setAuthTab] = useState<'login' | 'register'>('register')
@@ -188,6 +370,17 @@ export function AccountAndRankingView({
   const [configText, setConfigText] = useState('')
   const [fbMsg, setFbMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [copiedRules, setCopiedRules] = useState(false)
+
+  const copyCodeTimerRef = useRef<number | null>(null)
+  const copyRulesTimerRef = useRef<number | null>(null)
+  const warmupFallbackRef = useRef<{ date: string; count: number }>({ date: '', count: 0 })
+
+  useEffect(() => {
+    return () => {
+      if (copyCodeTimerRef.current !== null) window.clearTimeout(copyCodeTimerRef.current)
+      if (copyRulesTimerRef.current !== null) window.clearTimeout(copyRulesTimerRef.current)
+    }
+  }, [])
 
   const coopRole = getCoopRoleForElo(profile.competitiveElo)
   const mentorRank = getMentorRankTitle(profile.mentorKarma)
@@ -456,7 +649,7 @@ export function AccountAndRankingView({
     }
     saveCustomFirebaseConfig(parsed)
     setFbTick((t) => t + 1)
-    const liveServices = getFirebaseServices()
+    const liveServices = await loadFirebaseServices()
     if (liveServices.mode !== 'firebase-cloud') {
       setFbMsg({
         type: 'err',
@@ -561,12 +754,12 @@ export function AccountAndRankingView({
         <div className="flex items-center gap-3 min-w-0">
           <div
             className={`w-11 h-11 shrink-0 rounded-xl flex items-center justify-center border ${
-              services.mode === 'firebase-cloud'
+              isFirebaseCloud
                 ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
                 : 'bg-sky-500/15 border-sky-400/40 text-sky-300'
             }`}
           >
-            {services.mode === 'firebase-cloud' ? (
+            {isFirebaseCloud ? (
               <Cloud className="w-5 h-5" />
             ) : (
               <CloudOff className="w-5 h-5" />
@@ -580,13 +773,13 @@ export function AccountAndRankingView({
               <span
                 data-testid="cloud-mode-badge"
                 className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
-                  services.mode === 'firebase-cloud'
+                  isFirebaseCloud
                     ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
                     : 'bg-sky-500/15 text-sky-200 border-sky-400/40'
                 }`}
               >
-                {services.mode === 'firebase-cloud'
-                  ? `Firebase Cloud Connected (${services.projectId})`
+                {isFirebaseCloud
+                  ? `Firebase Cloud Connected (${activeProjectId})`
                   : 'Device Save · Studio League'}
               </span>
             </div>
@@ -649,6 +842,7 @@ export function AccountAndRankingView({
             <div className="flex flex-wrap gap-2">
               <input
                 type="text"
+                maxLength={40}
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
                 aria-label="Player Display Name"
@@ -963,13 +1157,14 @@ export function AccountAndRankingView({
                     <button
                       type="button"
                       onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(challengeCode)
+                        const ok = await copyTextSafely(challengeCode)
+                        if (ok) {
                           soundEffects.playUiClick()
                           setCopiedCode(true)
-                          setTimeout(() => setCopiedCode(false), 1800)
-                        } catch {
-                          // Ignore clipboard errors in headless environments
+                          if (copyCodeTimerRef.current !== null) window.clearTimeout(copyCodeTimerRef.current)
+                          copyCodeTimerRef.current = window.setTimeout(() => setCopiedCode(false), 1800)
+                        } else {
+                          setSyncMsg({ type: 'err', text: `Copy manually: ${challengeCode}` })
                         }
                       }}
                       className="inline-flex items-center gap-1 min-h-[40px] px-3 py-1.5 rounded bg-[#21201d] hover:bg-[#3d3b38] border border-[#4a4742] text-[11px] font-bold text-stone-200 cursor-pointer"
@@ -1033,8 +1228,11 @@ export function AccountAndRankingView({
               type="button"
               onClick={() => {
                 const today = getLocalDateKey()
-                const key = `rechess_warmup_${today}`
-                const used = Number(localStorage.getItem(key) ?? '0')
+                const todayKey = `rechess_warmup_${today}`
+                const stored = readDailyWarmupCount(todayKey)
+                const fallback =
+                  warmupFallbackRef.current.date === today ? warmupFallbackRef.current.count : 0
+                const used = stored ?? fallback
                 if (used >= 4) {
                   soundEffects.playBlocked()
                   setSyncMsg({
@@ -1043,12 +1241,14 @@ export function AccountAndRankingView({
                   })
                   return
                 }
-                localStorage.setItem(key, String(used + 1))
+                const next = used + 1
+                warmupFallbackRef.current = { date: today, count: next }
+                writeDailyWarmupCount(todayKey, next)
                 soundEffects.playSnapMatch()
                 onAwardMentorKarma(35, 25)
                 setSyncMsg({
                   type: 'ok',
-                  text: `Mentor Warmup complete (${used + 1}/4 today)! +35 Mentor Karma & +25 Coins earned.`,
+                  text: `Mentor Warmup complete (${next}/4 today)! +35 Mentor Karma & +25 Coins earned.`,
                 })
               }}
               className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-xs font-bold text-emerald-200 cursor-pointer"
@@ -1114,9 +1314,9 @@ export function AccountAndRankingView({
             Advanced: Connect Custom Firebase Cloud Database (Optional)
           </div>
           <div className="flex items-center gap-2">
-            {services.mode === 'firebase-cloud' && (
+            {isFirebaseCloud && (
               <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-300">
-                <CheckCircle2 className="w-4 h-4" /> Connected: {services.projectId}
+                <CheckCircle2 className="w-4 h-4" /> Connected: {activeProjectId}
               </span>
             )}
             <span className="text-xs font-semibold text-[#a3d160]">
@@ -1150,13 +1350,14 @@ export function AccountAndRankingView({
                 <button
                   type="button"
                   onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(FIRESTORE_RULES_SNIPPET)
+                    const ok = await copyTextSafely(FIRESTORE_RULES_SNIPPET)
+                    if (ok) {
                       soundEffects.playUiClick()
                       setCopiedRules(true)
-                      setTimeout(() => setCopiedRules(false), 2000)
-                    } catch {
-                      // Ignore clipboard errors
+                      if (copyRulesTimerRef.current !== null) window.clearTimeout(copyRulesTimerRef.current)
+                      copyRulesTimerRef.current = window.setTimeout(() => setCopiedRules(false), 2000)
+                    } else {
+                      setFbMsg({ type: 'err', text: 'Clipboard unavailable — select and copy the rules text below.' })
                     }
                   }}
                   className="inline-flex items-center gap-1 min-h-[36px] px-2 text-[11px] text-[#a3d160] hover:underline cursor-pointer"
@@ -1190,7 +1391,7 @@ export function AccountAndRankingView({
               >
                 Connect Live Firebase
               </button>
-              {services.mode === 'firebase-cloud' && (
+              {isFirebaseCloud && (
                 <button
                   type="button"
                   onClick={handleDisconnectFirebase}

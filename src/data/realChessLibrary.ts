@@ -126,17 +126,17 @@ export const REAL_CHESS_BLUEPRINTS: RealChessLine[] = [
       'Use c4 to pressure d5, trade in the center, and plant Bishops on active diagonals.',
     forgiving: true,
     whiteCounterBrief: {
-      enemyPlan: 'Black defends d5 solidly with e6 and Be7 while preparing a c5 break.',
-      yourJob: 'Press d5 with Nc3 and Bg5, force an exchange on d5, and seize the open c-file.',
+      enemyPlan: 'Black anchors d5 with c6 and e6 while rerouting Nbd7-Nf8 and Be6.',
+      yourJob: 'Exchange cxd5 early, develop Bg5-Bd3-Qc2-Nge2, castle safely, and prepare central expansion with f3 and Rae1.',
     },
     blackCounterBrief: {
-      enemyPlan: 'White pins your f6 Knight with Bg5 and piles pressure onto your d5 pawn.',
-      yourJob: 'Break the pin cleanly with h6-Be7, castle fast, and counter-attack White’s center with c5.',
+      enemyPlan: 'White trades cxd5, pins f6 with Bg5, and prepares a central e4 push behind Bd3 and Qc2.',
+      yourJob: 'Hold d5 solidly with c6, castle fast, reroute Nbd7-Nf8 to guard h7, and activate Be6 and Rc8!',
     },
     movesSan: [
-      'd4', 'd5', 'c4', 'e6', 'Nc3', 'Nf6', 'Bg5', 'Be7', 'e3', 'O-O',
-      'Nf3', 'h6', 'Bh4', 'b6', 'cxd5', 'Nxd5', 'Bxe7', 'Qxe7', 'Nxd5', 'exd5',
-      'Rc1', 'Be6', 'Qa4', 'c5',
+      'd4', 'd5', 'c4', 'e6', 'Nc3', 'Nf6', 'cxd5', 'exd5', 'Bg5', 'Be7',
+      'e3', 'c6', 'Bd3', 'Nbd7', 'Qc2', 'O-O', 'Nge2', 'Re8', 'O-O', 'Nf8',
+      'f3', 'Be6', 'Rae1', 'Rc8',
     ],
   },
   {
@@ -497,7 +497,7 @@ export const REAL_CHESS_BLUEPRINTS: RealChessLine[] = [
     forgiving: true,
     whiteCounterBrief: {
       enemyPlan: 'Black sits tight behind e5-d6-Be7 waiting to counter-punch.',
-      yourJob: 'Open lines with d4, gain space with d5 or dxe5, and place Pieces on active squares.',
+      yourJob: 'Open lines with d4, gain space with d5 or dxe5, and place pieces on active squares.',
     },
     blackCounterBrief: {
       enemyPlan: 'White tries to suffocate your cramped Kingside with d4 and Nc3.',
@@ -767,24 +767,24 @@ export const REAL_CHESS_BLUEPRINTS: RealChessLine[] = [
   {
     id: 'w3-stonewall-dutch',
     worldIndex: 3,
-    eco: 'A87',
-    name: 'Dutch Defense · Leningrad Storm',
-    eraOrPlayers: 'Hikaru Nakamura Rapid',
+    eco: 'A90',
+    name: 'Dutch Defense · Stonewall Fortress',
+    eraOrPlayers: 'Mikhail Botvinnik Classic',
     strategySummary:
-      'Black clamps e4 with f5 and Bg7, then drives e5 in the center for Kingside activity.',
+      'Black cements an iron c6-d5-e6-f5 Stonewall fortress, castles safely, and plants a Knight on e4.',
     forgiving: true,
     whiteCounterBrief: {
-      enemyPlan: 'Black prepares a sharp e5 thrust backed by Qe8 and f5.',
-      yourJob: 'Castle, push d5 to close Black’s g7 diagonal, and launch Queenside b4 pressure.',
+      enemyPlan: 'Black builds a rigid c6-d5-e6-f5 Stonewall and plants a Knight on e4.',
+      yourJob: 'Castle Kingside, trade off Black’s dark-squared Bishop with Ba3, and target the weak e5 square.',
     },
     blackCounterBrief: {
-      enemyPlan: 'White builds c4-d4-Nc3 to smash open the Queenside against your flank.',
-      yourJob: 'Castle quickly, anchor d6 and Qe8, and strike e5 to awaken your pieces.',
+      enemyPlan: 'White fianchettoes Bg2 and tries to swap your strong d6 Bishop with Ba3.',
+      yourJob: 'Anchor d5-e6-c6-f5, castle behind your Stonewall shield, and leap your Knight onto e4!',
     },
     movesSan: [
-      'd4', 'f5', 'g3', 'Nf6', 'Bg2', 'g6', 'Nf3', 'Bg7', 'O-O', 'O-O',
-      'c4', 'd6', 'Nc3', 'Qe8', 'd5', 'a5', 'Rb1', 'Na6', 'b3', 'Bd7',
-      'Bb2', 'Nc5', 'Nd4', 'e5',
+      'd4', 'f5', 'g3', 'Nf6', 'Bg2', 'e6', 'Nf3', 'd5', 'O-O', 'Bd6',
+      'c4', 'c6', 'b3', 'Qe7', 'a4', 'O-O', 'Ba3', 'Bxa3', 'Nxa3', 'Nbd7',
+      'Nc2', 'Ne4', 'Nce1', 'b6',
     ],
   },
 
@@ -1842,12 +1842,12 @@ export const REAL_CHESS_BLUEPRINTS: RealChessLine[] = [
       'Fischer switches to 1.c4 and crafts sublime harmony leading to a decisive central breakthrough.',
     forgiving: true,
     whiteCounterBrief: {
-      enemyPlan: 'Black tries to simplify along the c-file with b6-Bb7-c5.',
-      yourJob: 'Capture cxd5, control the c-file with Rac1, and maneuver your Bishop smoothly!',
+      enemyPlan: 'Black tries to simplify along the c-file with b6-Be6-c5.',
+      yourJob: 'Capture cxd5, control the c-file with Rc1 and Qa4, and squeeze Black’s hanging pawns!',
     },
     blackCounterBrief: {
-      enemyPlan: 'White piles onto d5 and dominates the c-file.',
-      yourJob: 'Fianchetto on b7, trade Knights on d5 cleanly, and contest the c-file with c5!',
+      enemyPlan: 'White piles onto d5 and dominates the c-file with Rc1 and Qa4.',
+      yourJob: 'Trade Knights on d5 cleanly, develop Be6 to guard d5, and contest the center with c5!',
     },
     movesSan: [
       'c4', 'e6', 'Nf3', 'd5', 'd4', 'Nf6', 'Nc3', 'Be7', 'Bg5', 'O-O',

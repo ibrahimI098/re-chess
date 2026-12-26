@@ -13,7 +13,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { ChessBoardView } from '../components/ChessBoardView'
 import { DualBoardArena } from '../components/DualBoardArena'
@@ -32,6 +32,7 @@ import type {
   VfxId,
 } from '../types/game'
 import { encodeCustomBlueprintUrl } from '../utils/challengeUrl'
+import { copyTextSafely } from '../utils/clipboard'
 
 const CREATOR_PUBLISHED_SIGS_KEY = 'rechess_creator_published_sigs_v1'
 const CREATOR_SOLVED_IDS_KEY = 'rechess_creator_solved_ids_v1'
@@ -209,6 +210,7 @@ export function CreatorStudioView({
   const [editorOrientation, setEditorOrientation] = useState<Color>('w')
   const [previewTargetRings, setPreviewTargetRings] = useState(true)
   const [copiedShelfId, setCopiedShelfId] = useState<string | null>(null)
+  const copiedTimerRef = useRef<number | null>(null)
   const [title, setTitle] = useState('My Classical Center Trap')
   const [strategyNote, setStrategyNote] = useState(
     'Control the center squares and aim minor pieces toward f7.'
@@ -216,6 +218,15 @@ export function CreatorStudioView({
   const [targetMode, setTargetMode] = useState<TargetMode>('spotlight')
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [statusIsWarning, setStatusIsWarning] = useState(false)
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = null
+      }
+    }
+  }, [])
 
   // Community Shelf Filter & Search State
   const [shelfModeFilter, setShelfModeFilter] = useState<ShelfModeFilter>('all')
@@ -233,14 +244,14 @@ export function CreatorStudioView({
       seed: 'editor-preview',
       movesSan,
       targetMode,
-      title: title || 'Preview',
+      title: 'Preview',
     }).targetSpecs
-  }, [movesSan, targetMode, title])
+  }, [movesSan, targetMode])
 
   const editorBoardClass =
     viewMode === '3d'
       ? 'w-full max-w-[760px]'
-      : 'w-full max-w-[min(640px,calc(100vh-11.5rem))]'
+      : 'w-full max-w-[min(640px,calc(100dvh-11.5rem))]'
 
   const allShelfItems = useMemo(
     () => [...customBlueprints, ...FEATURED_COMMUNITY_BLUEPRINTS],
@@ -262,6 +273,12 @@ export function CreatorStudioView({
   }, [allShelfItems, shelfModeFilter, shelfSearch])
 
   const handleEditorMove = (from: Square, to: Square, promotion?: PieceSymbol) => {
+    if (movesSan.length >= 80) {
+      soundEffects.playBlocked()
+      setStatusIsWarning(true)
+      setStatusMessage('Maximum 80 moves per custom blueprint reached — publish or undo a move!')
+      return
+    }
     const next = new Chess(fenHistory[fenHistory.length - 1])
     try {
       const m = next.move({ from, to, promotion })
@@ -299,17 +316,17 @@ export function CreatorStudioView({
     soundEffects.playUiClick()
     setFenHistory(fens)
     setMovesSan(sans)
-    setTitle(`${line.name} Remix`)
-    setStrategyNote(line.strategySummary)
+    setTitle(`${line.name} Remix`.slice(0, 80))
+    setStrategyNote(line.strategySummary.slice(0, 240))
     setStatusIsWarning(false)
     setStatusMessage(`Loaded starter moves from ${line.name}. Customize further or publish!`)
   }
 
   const buildItemFromEditor = (): CustomBlueprintItem => ({
     id: `custom-${Date.now()}`,
-    title: title.trim() || 'Untitled Chess Blueprint',
+    title: title.trim().slice(0, 80) || 'Untitled Chess Blueprint',
     creator: displayName,
-    strategyNote: strategyNote.trim() || 'Custom legal chess blueprint.',
+    strategyNote: strategyNote.trim().slice(0, 240) || 'Custom legal chess blueprint.',
     targetMode,
     movesSan,
     likes: 1,
@@ -323,7 +340,7 @@ export function CreatorStudioView({
       seed: 'draft-check',
       movesSan,
       targetMode,
-      title: title || 'Draft',
+      title: 'Draft',
     })
     return evaluateTargetMatch(new Chess(), bp.targetFen, bp.targetMode, bp.targetSpecs).isComplete
   }
@@ -389,11 +406,11 @@ export function CreatorStudioView({
     const item = buildItemFromEditor()
     const url = encodeCustomBlueprintUrl(item)
     soundEffects.playUiClick()
+    const copied = await copyTextSafely(url)
     setStatusIsWarning(false)
-    try {
-      await navigator.clipboard.writeText(url)
+    if (copied) {
       setStatusMessage('Share link copied — send it to a friend!')
-    } catch {
+    } else {
       setStatusMessage(`Share link ready: ${url}`)
     }
   }
@@ -681,6 +698,7 @@ export function CreatorStudioView({
               <label className="text-xs font-bold text-stone-300 block">Blueprint Title</label>
               <input
                 type="text"
+                maxLength={80}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#21201d] border border-[#4a4742] text-sm text-white focus:outline-none focus:border-[#81b64c]"
@@ -691,6 +709,7 @@ export function CreatorStudioView({
               <label className="text-xs font-bold text-stone-300 block">Strategy Note</label>
               <textarea
                 rows={2}
+                maxLength={240}
                 value={strategyNote}
                 onChange={(e) => setStrategyNote(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg bg-[#21201d] border border-[#4a4742] text-xs text-white focus:outline-none focus:border-[#81b64c]"
@@ -890,10 +909,18 @@ export function CreatorStudioView({
                         title="Copy playable share link"
                         onClick={() => {
                           const url = encodeCustomBlueprintUrl(item)
-                          void navigator.clipboard?.writeText(url)
                           soundEffects.playUiClick()
-                          setCopiedShelfId(item.id)
-                          setTimeout(() => setCopiedShelfId(null), 1800)
+                          void copyTextSafely(url).then((ok) => {
+                            if (!ok) return
+                            setCopiedShelfId(item.id)
+                            if (copiedTimerRef.current !== null) {
+                              window.clearTimeout(copiedTimerRef.current)
+                            }
+                            copiedTimerRef.current = window.setTimeout(() => {
+                              setCopiedShelfId(null)
+                              copiedTimerRef.current = null
+                            }, 1800)
+                          })
                         }}
                         className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 rounded-lg bg-[#21201d] hover:bg-[#302e2b] border border-[#4a4742] text-xs font-semibold text-stone-200 cursor-pointer"
                       >

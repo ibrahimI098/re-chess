@@ -292,7 +292,7 @@ export function AudioMoodDrawer({
             role="dialog"
             aria-label="Sound and Atmosphere Controls"
             data-testid="audio-mood-drawer"
-            className="fixed inset-x-0 bottom-0 z-[61] rounded-t-3xl max-h-[86vh] pb-safe flex flex-col sm:absolute sm:inset-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[376px] sm:max-h-[82vh] sm:rounded-2xl sm:pb-0 rc-card shadow-2xl overflow-hidden"
+            className="fixed inset-x-0 bottom-0 z-[61] rounded-t-3xl max-h-[86dvh] pb-safe flex flex-col sm:absolute sm:inset-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[376px] sm:max-h-[82dvh] sm:rounded-2xl sm:pb-0 rc-card shadow-2xl overflow-hidden"
           >
             {/* Mobile Sheet Handle */}
             <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
@@ -357,7 +357,7 @@ export function AudioMoodDrawer({
             </div>
 
             {/* Scrollable Body */}
-            <div className="overflow-y-auto p-3.5 space-y-3.5">
+            <div className="overflow-y-auto overscroll-contain p-3.5 space-y-3.5">
               {/* 1-Tap Cozy Presets */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between px-0.5">

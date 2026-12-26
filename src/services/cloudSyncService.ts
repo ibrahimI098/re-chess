@@ -1,38 +1,24 @@
-import {
-  GoogleAuthProvider,
-  createUserWithEmailAndPassword,
-  signInAnonymously,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-} from 'firebase/auth'
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  setDoc,
-} from 'firebase/firestore'
 import type { ChessAccountClaim, LeaderboardEntry, PlayerProfile } from '../types/game'
-import { getFirebaseServices } from './firebaseClient'
+import { validateChessUsername } from './eloSyncService'
+import { loadFirebaseServices } from './firebaseClient'
 
 const LOCAL_ACCOUNTS_KEY = 'rechess_accounts_v1'
 const LOCAL_DAILY_KEY = 'rechess_daily_scores_v1'
 const LOCAL_CLAIMS_KEY = 'rechess_claimed_chess_v1'
+const MAX_LOCAL_DAILY_DATES = 30
+const MAX_LOCAL_DAILY_ENTRIES_PER_KEY = 50
+const MAX_LOCAL_CLAIMS = 100
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 interface StoredLocalAccount {
   uid: string
   email: string
   passwordHash: string
+  passwordSalt?: string
   profile: PlayerProfile
 }
 
-function simpleHash(pw: string): string {
+function legacySimpleHash(pw: string): string {
   let h = 2166136261
   for (let i = 0; i < pw.length; i++) {
     h ^= pw.charCodeAt(i)
@@ -41,8 +27,71 @@ function simpleHash(pw: string): string {
   return (h >>> 0).toString(16)
 }
 
+function generateRandomHex(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < byteLen; i++) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+  let out = ''
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0')
+  }
+  return out
+}
+
+async function hashLocalPassword(password: string, salt: string): Promise<string> {
+  const material = `rechess-local-v2|${salt}|${password}`
+  if (
+    typeof crypto !== 'undefined' &&
+    crypto.subtle &&
+    typeof crypto.subtle.digest === 'function'
+  ) {
+    try {
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(material)
+      )
+      const bytes = new Uint8Array(digest)
+      let hex = ''
+      for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0')
+      }
+      return `sha256:${hex}`
+    } catch {
+      // Fall back below in restricted contexts
+    }
+  }
+  return `fnv1a:${legacySimpleHash(material)}`
+}
+
+async function verifyLocalPassword(
+  password: string,
+  record: StoredLocalAccount
+): Promise<boolean> {
+  if (!record.passwordSalt) {
+    return record.passwordHash === legacySimpleHash(password)
+  }
+  const expected = await hashLocalPassword(password, record.passwordSalt)
+  if (record.passwordHash === expected) return true
+  // Fallback check if stored under fnv1a on non-HTTPS and verified later on HTTPS
+  if (record.passwordHash.startsWith('fnv1a:')) {
+    return record.passwordHash === `fnv1a:${legacySimpleHash(`rechess-local-v2|${record.passwordSalt}|${password}`)}`
+  }
+  return false
+}
+
 function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return typeof val === 'object' && val !== null && !Array.isArray(val)
+  if (typeof val !== 'object' || val === null || Array.isArray(val)) return false
+  const proto = Object.getPrototypeOf(val)
+  return proto === Object.prototype || proto === null
+}
+
+function safeJsonParse(raw: string): unknown {
+  return JSON.parse(raw, (key, value) => (FORBIDDEN_KEYS.has(key) ? undefined : value))
 }
 
 function stripUndefinedDeep<T>(value: T): T {
@@ -52,6 +101,7 @@ function stripUndefinedDeep<T>(value: T): T {
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_KEYS.has(k)) continue
       if (v !== undefined) {
         out[k] = stripUndefinedDeep(v)
       }
@@ -65,7 +115,7 @@ function loadLocalAccounts(): Record<string, StoredLocalAccount> {
   try {
     const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY)
     if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
+    const parsed = safeJsonParse(raw)
     return isPlainObject(parsed) ? (parsed as Record<string, StoredLocalAccount>) : {}
   } catch {
     return {}
@@ -74,17 +124,43 @@ function loadLocalAccounts(): Record<string, StoredLocalAccount> {
 
 function saveLocalAccounts(map: Record<string, StoredLocalAccount>) {
   try {
-    localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(map))
+    localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(stripUndefinedDeep(map)))
   } catch {
     // Ignore quota limits
   }
+}
+
+function pruneLocalDailyMap(
+  map: Record<string, LeaderboardEntry[]>
+): Record<string, LeaderboardEntry[]> {
+  const dateSet = new Set<string>()
+  const dateKeyPattern = /^(\d{4}-\d{2}-\d{2})-/
+  for (const key of Object.keys(map)) {
+    if (FORBIDDEN_KEYS.has(key)) continue
+    const match = dateKeyPattern.exec(key)
+    if (match) dateSet.add(match[1])
+  }
+  const allowedDates = new Set(
+    Array.from(dateSet)
+      .sort((a, b) => b.localeCompare(a))
+      .slice(0, MAX_LOCAL_DAILY_DATES)
+  )
+
+  const pruned: Record<string, LeaderboardEntry[]> = {}
+  for (const [key, list] of Object.entries(map)) {
+    if (FORBIDDEN_KEYS.has(key) || !Array.isArray(list)) continue
+    const match = dateKeyPattern.exec(key)
+    if (match && !allowedDates.has(match[1])) continue
+    pruned[key] = list.slice(0, MAX_LOCAL_DAILY_ENTRIES_PER_KEY)
+  }
+  return pruned
 }
 
 function loadLocalDailyMap(): Record<string, LeaderboardEntry[]> {
   try {
     const raw = localStorage.getItem(LOCAL_DAILY_KEY)
     if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
+    const parsed = safeJsonParse(raw)
     return isPlainObject(parsed) ? (parsed as Record<string, LeaderboardEntry[]>) : {}
   } catch {
     return {}
@@ -93,7 +169,8 @@ function loadLocalDailyMap(): Record<string, LeaderboardEntry[]> {
 
 function saveLocalDailyMap(map: Record<string, LeaderboardEntry[]>) {
   try {
-    localStorage.setItem(LOCAL_DAILY_KEY, JSON.stringify(map))
+    const pruned = pruneLocalDailyMap(map)
+    localStorage.setItem(LOCAL_DAILY_KEY, JSON.stringify(stripUndefinedDeep(pruned)))
   } catch {
     // Ignore quota limits
   }
@@ -103,7 +180,7 @@ function loadLocalClaims(): Record<string, ChessAccountClaim> {
   try {
     const raw = localStorage.getItem(LOCAL_CLAIMS_KEY)
     if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
+    const parsed = safeJsonParse(raw)
     return isPlainObject(parsed) ? (parsed as Record<string, ChessAccountClaim>) : {}
   } catch {
     return {}
@@ -112,7 +189,15 @@ function loadLocalClaims(): Record<string, ChessAccountClaim> {
 
 function saveLocalClaims(map: Record<string, ChessAccountClaim>) {
   try {
-    localStorage.setItem(LOCAL_CLAIMS_KEY, JSON.stringify(map))
+    const entries = Object.entries(map)
+      .filter(([k]) => !FORBIDDEN_KEYS.has(k))
+      .sort((a, b) => (b[1].claimedAt ?? '').localeCompare(a[1].claimedAt ?? ''))
+      .slice(0, MAX_LOCAL_CLAIMS)
+    const bounded: Record<string, ChessAccountClaim> = {}
+    for (const [k, v] of entries) {
+      bounded[k] = v
+    }
+    localStorage.setItem(LOCAL_CLAIMS_KEY, JSON.stringify(stripUndefinedDeep(bounded)))
   } catch {
     // Ignore quota limits
   }
@@ -122,7 +207,8 @@ export function normalizeChessClaimKey(
   platform: 'chess.com' | 'lichess',
   username: string
 ): string {
-  return `${platform}:${username.trim().toLowerCase()}`
+  const clean = validateChessUsername(username, platform).toLowerCase()
+  return `${platform}:${clean}`
 }
 
 /**
@@ -132,11 +218,16 @@ export async function getChessAccountClaim(
   platform: 'chess.com' | 'lichess',
   username: string
 ): Promise<ChessAccountClaim | null> {
-  if (!username.trim()) return null
-  const claimKey = normalizeChessClaimKey(platform, username)
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.db) {
+  let claimKey: string
+  try {
+    claimKey = normalizeChessClaimKey(platform, username)
+  } catch {
+    return null
+  }
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
     try {
+      const { doc, getDoc } = services.sdk.firestore
       const snap = await getDoc(doc(services.db, 'claimed_chess_accounts', claimKey))
       return snap.exists() ? (snap.data() as ChessAccountClaim) : null
     } catch {
@@ -154,10 +245,11 @@ export async function assertChessAccountAvailableForUid(
   username: string,
   requesterUid: string
 ): Promise<void> {
-  const existing = await getChessAccountClaim(platform, username)
+  const clean = validateChessUsername(username, platform)
+  const existing = await getChessAccountClaim(platform, clean)
   if (existing && existing.ownerUid !== requesterUid) {
     throw new Error(
-      `This ${platform} account (@${username.trim()}) is already verified and locked to another Re:Chess player (${existing.ownerDisplayName}). No two players can claim the same account.`
+      `This ${platform} account (@${clean}) is already verified and locked to another Re:Chess player (${existing.ownerDisplayName}). No two players can claim the same account.`
     )
   }
 }
@@ -169,15 +261,22 @@ export async function assertChessAccountAvailableForUid(
 export async function claimVerifiedChessAccount(
   claim: ChessAccountClaim
 ): Promise<void> {
+  const validUsername = validateChessUsername(claim.username, claim.platform)
+  const expectedKey = normalizeChessClaimKey(claim.platform, validUsername)
   await assertChessAccountAvailableForUid(
     claim.platform,
-    claim.username,
+    validUsername,
     claim.ownerUid
   )
 
-  const services = getFirebaseServices()
-  const cleanClaim = stripUndefinedDeep(claim)
-  if (services.mode === 'firebase-cloud' && services.db) {
+  const services = await loadFirebaseServices()
+  const cleanClaim: ChessAccountClaim = stripUndefinedDeep({
+    ...claim,
+    username: validUsername,
+    claimKey: expectedKey,
+  })
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
+    const { doc, setDoc } = services.sdk.firestore
     await setDoc(doc(services.db, 'claimed_chess_accounts', cleanClaim.claimKey), cleanClaim)
   }
 
@@ -185,8 +284,9 @@ export async function claimVerifiedChessAccount(
   for (const [k, existing] of Object.entries(claims)) {
     if (existing.ownerUid === cleanClaim.ownerUid && k !== cleanClaim.claimKey) {
       delete claims[k]
-      if (services.mode === 'firebase-cloud' && services.db) {
+      if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
         try {
+          const { deleteDoc, doc } = services.sdk.firestore
           await deleteDoc(doc(services.db, 'claimed_chess_accounts', k))
         } catch {
           // Ignore best-effort cleanup error
@@ -207,13 +307,14 @@ export async function releaseVerifiedChessAccount(
   username: string,
   requesterUid: string
 ): Promise<void> {
+  const claimKey = normalizeChessClaimKey(platform, username)
   const existing = await getChessAccountClaim(platform, username)
   if (existing && existing.ownerUid !== requesterUid) {
     throw new Error('Only the verified owner can unlink this account.')
   }
-  const claimKey = normalizeChessClaimKey(platform, username)
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
+    const { deleteDoc, doc } = services.sdk.firestore
     await deleteDoc(doc(services.db, 'claimed_chess_accounts', claimKey))
   }
 
@@ -232,7 +333,7 @@ export async function migrateClaimsToNewUid(
 ): Promise<void> {
   if (!oldUid || oldUid === newUid) return
   const claims = loadLocalClaims()
-  const services = getFirebaseServices()
+  const services = await loadFirebaseServices()
   let changed = false
 
   for (const [key, claim] of Object.entries(claims)) {
@@ -244,8 +345,9 @@ export async function migrateClaimsToNewUid(
       })
       claims[key] = updated
       changed = true
-      if (services.mode === 'firebase-cloud' && services.db) {
+      if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
         try {
+          const { doc, setDoc } = services.sdk.firestore
           await setDoc(doc(services.db, 'claimed_chess_accounts', key), updated)
         } catch {
           // Ignore offline errors
@@ -325,7 +427,7 @@ export function createBaseGuestProfile(
   overrides?: Partial<PlayerProfile>
 ): PlayerProfile {
   return {
-    uid: `guest-${Math.random().toString(36).slice(2, 10)}`,
+    uid: `guest-${generateRandomHex(6)}`,
     authProvider: 'guest',
     displayName: 'Blueprint Apprentice',
     coins: 500,
@@ -383,7 +485,7 @@ export async function registerAccount(
   currentProfile: PlayerProfile
 ): Promise<PlayerProfile> {
   const cleanEmail = email.trim().toLowerCase()
-  const cleanName = displayName.trim() || cleanEmail.split('@')[0] || 'Architect'
+  const cleanName = (displayName.trim() || cleanEmail.split('@')[0] || 'Architect').slice(0, 40)
   if (!cleanEmail || !cleanEmail.includes('@')) {
     throw new Error('Please enter a valid email address.')
   }
@@ -391,8 +493,9 @@ export async function registerAccount(
     throw new Error('Password must be at least 6 characters.')
   }
 
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.auth && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.auth && services.db && services.sdk) {
+    const { createUserWithEmailAndPassword, updateProfile } = services.sdk.auth
     const cred = await createUserWithEmailAndPassword(services.auth, cleanEmail, password)
     await updateProfile(cred.user, { displayName: cleanName })
     const migratedLink = await applyUidMigration(
@@ -414,10 +517,12 @@ export async function registerAccount(
 
   // Local Sandbox Multi-Account Registry
   const accounts = loadLocalAccounts()
-  if (accounts[cleanEmail]) {
+  if (Object.prototype.hasOwnProperty.call(accounts, cleanEmail)) {
     throw new Error('An account with this email already exists in Local Sandbox.')
   }
-  const uid = `local-${simpleHash(cleanEmail)}-${Date.now().toString(36)}`
+  const uid = `local-${legacySimpleHash(cleanEmail)}-${Date.now().toString(36)}`
+  const salt = generateRandomHex(16)
+  const passwordHash = await hashLocalPassword(password, salt)
   const migratedLink = await applyUidMigration(currentProfile, uid, cleanName)
   const nextProfile: PlayerProfile = {
     ...currentProfile,
@@ -430,7 +535,8 @@ export async function registerAccount(
   accounts[cleanEmail] = {
     uid,
     email: cleanEmail,
-    passwordHash: simpleHash(password),
+    passwordSalt: salt,
+    passwordHash,
     profile: nextProfile,
   }
   saveLocalAccounts(accounts)
@@ -446,8 +552,10 @@ export async function loginAccount(
     throw new Error('Enter both email and password.')
   }
 
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.auth && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.auth && services.db && services.sdk) {
+    const { signInWithEmailAndPassword } = services.sdk.auth
+    const { doc, getDoc } = services.sdk.firestore
     const cred = await signInWithEmailAndPassword(services.auth, cleanEmail, password)
     const snap = await getDoc(doc(services.db, 'users', cred.user.uid))
     if (snap.exists()) {
@@ -462,8 +570,10 @@ export async function loginAccount(
   }
 
   const accounts = loadLocalAccounts()
-  const record = accounts[cleanEmail]
-  if (!record || record.passwordHash !== simpleHash(password)) {
+  const record = Object.prototype.hasOwnProperty.call(accounts, cleanEmail)
+    ? accounts[cleanEmail]
+    : undefined
+  if (!record || !(await verifyLocalPassword(password, record))) {
     throw new Error('Invalid email or password (Local Sandbox).')
   }
   return record.profile
@@ -472,20 +582,22 @@ export async function loginAccount(
 export async function loginWithGoogle(
   currentProfile: PlayerProfile
 ): Promise<PlayerProfile> {
-  const services = getFirebaseServices()
-  if (services.mode !== 'firebase-cloud' || !services.auth || !services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode !== 'firebase-cloud' || !services.auth || !services.db || !services.sdk) {
     throw new Error(
       'Google Sign-In requires a connected Firebase project. Paste your free Firebase config below first, or use Local Sandbox Email/Guest!'
     )
   }
 
+  const { GoogleAuthProvider, signInWithPopup } = services.sdk.auth
+  const { doc, getDoc } = services.sdk.firestore
   const provider = new GoogleAuthProvider()
   const cred = await signInWithPopup(services.auth, provider)
   const snap = await getDoc(doc(services.db, 'users', cred.user.uid))
   if (snap.exists()) {
     return snap.data() as PlayerProfile
   }
-  const googleDisplayName = cred.user.displayName || 'Google Architect'
+  const googleDisplayName = (cred.user.displayName || 'Google Architect').slice(0, 40)
   const migratedLink = await applyUidMigration(
     currentProfile,
     cred.user.uid,
@@ -504,10 +616,11 @@ export async function loginWithGoogle(
 }
 
 export async function loginAsGuest(displayName?: string): Promise<PlayerProfile> {
-  const cleanName = displayName?.trim() || 'Guest Architect'
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.auth) {
+  const cleanName = (displayName?.trim() || 'Guest Architect').slice(0, 40)
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.auth && services.sdk) {
     try {
+      const { signInAnonymously } = services.sdk.auth
       const cred = await signInAnonymously(services.auth)
       const guestProfile = createBaseGuestProfile({
         uid: cred.user.uid,
@@ -528,9 +641,10 @@ export async function loginAsGuest(displayName?: string): Promise<PlayerProfile>
 }
 
 export async function logoutAccount(): Promise<PlayerProfile> {
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.auth) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.auth && services.sdk) {
     try {
+      const { signOut } = services.sdk.auth
       await signOut(services.auth)
     } catch {
       // Ignore signout issues
@@ -542,17 +656,21 @@ export async function logoutAccount(): Promise<PlayerProfile> {
 export async function syncProfileToBackend(profile: PlayerProfile): Promise<void> {
   // Always update local account store if email-backed
   if (profile.email) {
+    const emailKey = profile.email.toLowerCase()
     const accounts = loadLocalAccounts()
-    const existing = accounts[profile.email.toLowerCase()]
+    const existing = Object.prototype.hasOwnProperty.call(accounts, emailKey)
+      ? accounts[emailKey]
+      : undefined
     if (existing) {
-      accounts[profile.email.toLowerCase()] = { ...existing, profile }
+      accounts[emailKey] = { ...existing, profile }
       saveLocalAccounts(accounts)
     }
   }
 
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
     try {
+      const { doc, setDoc } = services.sdk.firestore
       const cleanProfile = stripUndefinedDeep(profile)
       await setDoc(doc(services.db, 'users', profile.uid), cleanProfile, { merge: true })
       const lbEntry: LeaderboardEntry = stripUndefinedDeep({
@@ -611,19 +729,22 @@ export async function submitDailyEntryToBackend(
     elapsedMs: safeElapsedMs,
   })
 
-  const map = loadLocalDailyMap()
-  const existingList = Array.isArray(map[dailyKey]) ? map[dailyKey] : []
-  const prevLocal = existingList.find((x) => x.uid === profile.uid)
-  if (isBetterDailyScore(safeMoves, safeElapsedMs, prevLocal)) {
-    const list = existingList.filter((x) => x.uid !== profile.uid)
-    list.push(entry)
-    map[dailyKey] = list
-    saveLocalDailyMap(map)
+  if (!FORBIDDEN_KEYS.has(dailyKey)) {
+    const map = loadLocalDailyMap()
+    const existingList = Array.isArray(map[dailyKey]) ? map[dailyKey] : []
+    const prevLocal = existingList.find((x) => x.uid === profile.uid)
+    if (isBetterDailyScore(safeMoves, safeElapsedMs, prevLocal)) {
+      const list = existingList.filter((x) => x.uid !== profile.uid)
+      list.push(entry)
+      map[dailyKey] = list
+      saveLocalDailyMap(map)
+    }
   }
 
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
     try {
+      const { doc, getDoc, setDoc } = services.sdk.firestore
       const entryRef = doc(services.db, 'daily_scores', dailyKey, 'entries', profile.uid)
       const prevSnap = await getDoc(entryRef)
       const prevRemote = prevSnap.exists() ? (prevSnap.data() as LeaderboardEntry) : undefined
@@ -650,9 +771,10 @@ export async function getGlobalEloStandings(
     isCurrentUser: true,
   }
 
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
     try {
+      const { collection, getDocs, limit, orderBy, query } = services.sdk.firestore
       const q = query(
         collection(services.db, 'leaderboard_elo'),
         orderBy('elo', 'desc'),
@@ -740,9 +862,10 @@ export async function getDailyStandings(
     },
   ]
 
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
     try {
+      const { collection, getDocs, limit, orderBy, query } = services.sdk.firestore
       const q = query(
         collection(services.db, 'daily_scores', dailyKey, 'entries'),
         orderBy('moves', 'asc'),
@@ -768,7 +891,9 @@ export async function getDailyStandings(
     }
   }
 
-  const rawLocalList = loadLocalDailyMap()[dailyKey]
+  const rawLocalList = !FORBIDDEN_KEYS.has(dailyKey)
+    ? loadLocalDailyMap()[dailyKey]
+    : undefined
   const localEntries = (Array.isArray(rawLocalList) ? rawLocalList : []).map((e) => ({
     ...e,
     isCurrentUser: e.uid === currentProfile.uid,
@@ -802,9 +927,10 @@ export async function getMentorKarmaStandings(
     isCurrentUser: true,
   }
 
-  const services = getFirebaseServices()
-  if (services.mode === 'firebase-cloud' && services.db) {
+  const services = await loadFirebaseServices()
+  if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
     try {
+      const { collection, getDocs, limit, orderBy, query } = services.sdk.firestore
       const q = query(
         collection(services.db, 'leaderboard_elo'),
         orderBy('mentorKarma', 'desc'),
