@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build output & TypeScript cache
+dist/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Privacy / local exports (excluded from public Git repo)
+chat-history/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

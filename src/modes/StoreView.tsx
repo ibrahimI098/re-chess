@@ -1,0 +1,873 @@
+import { Chess, type Square } from 'chess.js'
+import {
+  Award,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Coins,
+  Eye,
+  Lock,
+  Palette,
+  Search,
+  Sparkles,
+  Sun,
+  Zap,
+} from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { soundEffects } from '../audio/soundEffects'
+import { ChessBoardView } from '../components/ChessBoardView'
+import { Toast } from '../components/Toast'
+import { ViewModeToggle } from '../components/ViewModeToggle'
+import { ChessPieceSvg } from '../components/pieces/ChessPieceSvg'
+import {
+  BOARD_THEMES,
+  ENVIRONMENTS,
+  PIECE_SKINS,
+  VFX_EFFECTS,
+  getBoardTheme,
+  getEnvironment,
+  getPieceSkin,
+  getVfxConfig,
+} from '../config/cosmetics'
+import { RARITY_META } from '../config/rarity'
+import { getSurfaceOverlayStyle } from '../config/surfaces'
+import type {
+  BoardThemeId,
+  BoardViewMode,
+  CosmeticRarity,
+  EnvironmentId,
+  PieceSkinId,
+  PlayerProfile,
+  TargetCellSpec,
+  VfxId,
+} from '../types/game'
+
+type StoreCategory = 'pieces' | 'boards' | 'fx' | 'environments'
+type FilterMode = 'all' | 'owned' | 'locked'
+type SortMode = 'rarity' | 'price'
+
+const RARITY_ORDER: Record<CosmeticRarity, number> = {
+  common: 0,
+  rare: 1,
+  epic: 2,
+  legendary: 3,
+}
+
+interface StoreViewProps {
+  profile: PlayerProfile
+  onBuyOrEquipSkin: (id: PieceSkinId, price: number) => void
+  onBuyOrEquipBoard: (id: BoardThemeId, price: number) => void
+  onBuyOrEquipVfx: (id: VfxId, price: number) => void
+  onBuyOrEquipEnvironment: (id: EnvironmentId, price: number) => void
+  onChangeViewMode: (mode: BoardViewMode) => void
+}
+
+export function StoreView({
+  profile,
+  onBuyOrEquipSkin,
+  onBuyOrEquipBoard,
+  onBuyOrEquipVfx,
+  onBuyOrEquipEnvironment,
+  onChangeViewMode,
+}: StoreViewProps) {
+  const [activeCategory, setActiveCategory] = useState<StoreCategory>('pieces')
+  const [filterMode, setFilterMode] = useState<FilterMode>('all')
+  const [sortMode, setSortMode] = useState<SortMode>('rarity')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(true)
+  const [fxPulsing, setFxPulsing] = useState(false)
+  const [fxResetTick, setFxResetTick] = useState(false)
+  const fxTimerRef = useRef<number | null>(null)
+  const fxResetTimerRef = useRef<number | null>(null)
+  const [toastMsg, setToastMsg] = useState<string | null>(null)
+
+  const [previewSelection, setPreviewSelection] = useState<{
+    pieces?: PieceSkinId
+    boards?: BoardThemeId
+    fx?: VfxId
+    environments?: EnvironmentId
+  }>({})
+
+  useEffect(() => {
+    return () => {
+      if (fxTimerRef.current !== null) window.clearTimeout(fxTimerRef.current)
+      if (fxResetTimerRef.current !== null) window.clearTimeout(fxResetTimerRef.current)
+    }
+  }, [])
+
+  const previewChess = useMemo(() => {
+    const c = new Chess()
+    const line = [
+      'e4',
+      'e5',
+      'Nf3',
+      'Nc6',
+      'Bc4',
+      'Bc5',
+      'c3',
+      'Nf6',
+      'd4',
+      'exd4',
+      'cxd4',
+    ]
+    for (const san of line) {
+      try {
+        const res = c.move(san)
+        if (!res) break
+      } catch {
+        break
+      }
+    }
+    return c
+  }, [])
+
+  const previewTargetSpecs: TargetCellSpec[] = useMemo(
+    () => [
+      { square: 'c4', piece: 'b', color: 'w' },
+      { square: 'f3', piece: 'n', color: 'w' },
+    ],
+    []
+  )
+  const previewMatched: Square[] = useMemo(() => ['c4', 'f3'], [])
+
+  const previewSkinId = previewSelection.pieces ?? profile.equippedSkin
+  const previewBoardId = previewSelection.boards ?? profile.equippedBoard
+  const previewVfxId = previewSelection.fx ?? profile.equippedVfx
+  const previewEnvId = previewSelection.environments ?? profile.equippedEnvironment
+
+  const activeBoardForSwatch = getBoardTheme(previewBoardId)
+  const previewVfxCfg = getVfxConfig(previewVfxId)
+
+  const handleSelectCategory = (id: StoreCategory) => {
+    soundEffects.playUiClick()
+    setActiveCategory(id)
+    if (id === 'environments' && profile.boardViewMode !== '3d') {
+      onChangeViewMode('3d')
+    }
+  }
+
+  const handlePreviewItem = (category: StoreCategory, id: string) => {
+    soundEffects.playUiClick()
+    setPreviewSelection((prev) => ({
+      ...prev,
+      [category]: id,
+    }))
+    setMobilePreviewOpen(true)
+  }
+
+  const handleTestLockInFx = () => {
+    soundEffects.playSnapMatch()
+    setMobilePreviewOpen(true)
+    if (fxTimerRef.current !== null) window.clearTimeout(fxTimerRef.current)
+    if (fxResetTimerRef.current !== null) window.clearTimeout(fxResetTimerRef.current)
+
+    // Briefly reset matchedSquares so both 2D & 3D lock-in bursts replay cleanly
+    setFxResetTick(true)
+    setFxPulsing(true)
+    fxResetTimerRef.current = window.setTimeout(() => {
+      setFxResetTick(false)
+    }, 65)
+    fxTimerRef.current = window.setTimeout(() => {
+      setFxPulsing(false)
+    }, 950)
+  }
+
+  const handleAction = (params: {
+    category: StoreCategory
+    id: string
+    name: string
+    price: number
+    karmaRequired?: number
+    unlocked: boolean
+    equipped: boolean
+  }) => {
+    const { category, id, name, price, karmaRequired, unlocked, equipped } = params
+    if (equipped) return
+
+    setPreviewSelection((prev) => ({ ...prev, [category]: id }))
+
+    const karmaMet = !karmaRequired || profile.mentorKarma >= karmaRequired
+    if (!unlocked) {
+      if (!karmaMet && karmaRequired) {
+        soundEffects.playBlocked()
+        setToastMsg(`Requires ${karmaRequired} Mentor Karma in Co-op or Academy`)
+        return
+      }
+      if (profile.coins < price) {
+        soundEffects.playBlocked()
+        const needed = price - profile.coins
+        setToastMsg(`Not enough coins (need ${needed})`)
+        return
+      }
+    }
+
+    if (unlocked) {
+      soundEffects.playUiClick()
+    } else {
+      soundEffects.playSnapMatch()
+    }
+
+    if (category === 'pieces') onBuyOrEquipSkin(id as PieceSkinId, price)
+    else if (category === 'boards') onBuyOrEquipBoard(id as BoardThemeId, price)
+    else if (category === 'fx') onBuyOrEquipVfx(id as VfxId, price)
+    else onBuyOrEquipEnvironment(id as EnvironmentId, price)
+
+    setToastMsg(unlocked ? `Equipped ${name}` : `Unlocked ${name}!`)
+  }
+
+  const getCtaProps = (params: {
+    price: number
+    karmaRequired?: number
+    unlocked: boolean
+    equipped: boolean
+  }) => {
+    const { price, karmaRequired, unlocked, equipped } = params
+    const karmaMet = !karmaRequired || profile.mentorKarma >= karmaRequired
+    const canAfford = karmaMet && profile.coins >= price
+
+    if (equipped) {
+      return {
+        label: 'Equipped',
+        cls: 'bg-[#81b64c]/25 text-[#a3d160] border border-[#81b64c]',
+        disabled: true,
+        isCheck: true,
+        isLock: false,
+      }
+    }
+    if (unlocked) {
+      return {
+        label: 'Equip',
+        cls: 'bg-[#21201d] hover:bg-[#3d3b38] text-white border border-[#4a4742]',
+        disabled: false,
+        isCheck: false,
+        isLock: false,
+      }
+    }
+    if (karmaRequired) {
+      if (karmaMet) {
+        return {
+          label: 'Unlock Free with Karma!',
+          cls: 'bg-emerald-500 hover:bg-emerald-400 text-slate-950',
+          disabled: false,
+          isCheck: false,
+          isLock: false,
+        }
+      }
+      return {
+        label: `Requires ${karmaRequired} Mentor Karma`,
+        cls: 'bg-[#21201d] text-stone-400 border border-[#3d3b38] opacity-75',
+        disabled: false,
+        isCheck: false,
+        isLock: true,
+      }
+    }
+    return {
+      label: `Unlock for ${price} Coins`,
+      cls: canAfford
+        ? 'bg-amber-400 hover:bg-amber-300 text-stone-950'
+        : 'bg-[#21201d] text-stone-400 border border-[#3d3b38] opacity-75',
+      disabled: false,
+      isCheck: false,
+      isLock: true,
+    }
+  }
+
+  const rawItems = useMemo(() => {
+    if (activeCategory === 'pieces') {
+      return PIECE_SKINS.map((s) => ({
+        category: 'pieces' as const,
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        price: s.price,
+        rarity: s.rarity,
+        karmaRequired: s.karmaRequired,
+        unlocked: profile.unlockedSkins.includes(s.id),
+        equipped: profile.equippedSkin === s.id,
+      }))
+    }
+    if (activeCategory === 'boards') {
+      return BOARD_THEMES.map((b) => ({
+        category: 'boards' as const,
+        id: b.id,
+        name: b.name,
+        description: b.description,
+        price: b.price,
+        rarity: b.rarity,
+        karmaRequired: b.karmaRequired,
+        unlocked: profile.unlockedBoards.includes(b.id),
+        equipped: profile.equippedBoard === b.id,
+      }))
+    }
+    if (activeCategory === 'fx') {
+      return VFX_EFFECTS.map((v) => ({
+        category: 'fx' as const,
+        id: v.id,
+        name: v.name,
+        description: v.description,
+        price: v.price,
+        rarity: v.rarity,
+        karmaRequired: undefined,
+        unlocked: profile.unlockedVfx.includes(v.id),
+        equipped: profile.equippedVfx === v.id,
+      }))
+    }
+    const unlockedEnvs = profile.unlockedEnvironments ?? ['studio']
+    return ENVIRONMENTS.map((e) => ({
+      category: 'environments' as const,
+      id: e.id,
+      name: e.name,
+      description: e.description,
+      price: e.price,
+      rarity: e.rarity,
+      karmaRequired: undefined,
+      unlocked: unlockedEnvs.includes(e.id),
+      equipped: (profile.equippedEnvironment ?? 'studio') === e.id,
+    }))
+  }, [activeCategory, profile])
+
+  const visibleItems = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    const filtered = rawItems.filter((item) => {
+      if (filterMode === 'owned' && !item.unlocked) return false
+      if (filterMode === 'locked' && item.unlocked) return false
+      if (query) {
+        const haystack = `${item.name} ${item.description} ${item.rarity}`.toLowerCase()
+        if (!haystack.includes(query)) return false
+      }
+      return true
+    })
+    return [...filtered].sort((a, b) => {
+      if (sortMode === 'price') {
+        return a.price - b.price || RARITY_ORDER[a.rarity] - RARITY_ORDER[b.rarity]
+      }
+      return RARITY_ORDER[a.rarity] - RARITY_ORDER[b.rarity] || a.price - b.price
+    })
+  }, [rawItems, filterMode, sortMode, searchQuery])
+
+  const previewedMeta = useMemo(() => {
+    if (activeCategory === 'pieces') {
+      const s = getPieceSkin(previewSkinId)
+      return {
+        category: 'pieces' as const,
+        id: s.id,
+        name: s.name,
+        rarity: s.rarity,
+        price: s.price,
+        karmaRequired: s.karmaRequired,
+        unlocked: profile.unlockedSkins.includes(s.id),
+        equipped: profile.equippedSkin === s.id,
+      }
+    }
+    if (activeCategory === 'boards') {
+      const b = getBoardTheme(previewBoardId)
+      return {
+        category: 'boards' as const,
+        id: b.id,
+        name: b.name,
+        rarity: b.rarity,
+        price: b.price,
+        karmaRequired: b.karmaRequired,
+        unlocked: profile.unlockedBoards.includes(b.id),
+        equipped: profile.equippedBoard === b.id,
+      }
+    }
+    if (activeCategory === 'fx') {
+      const v = getVfxConfig(previewVfxId)
+      return {
+        category: 'fx' as const,
+        id: v.id,
+        name: v.name,
+        rarity: v.rarity,
+        price: v.price,
+        karmaRequired: undefined,
+        unlocked: profile.unlockedVfx.includes(v.id),
+        equipped: profile.equippedVfx === v.id,
+      }
+    }
+    const e = getEnvironment(previewEnvId)
+    const unlockedEnvs = profile.unlockedEnvironments ?? ['studio']
+    return {
+      category: 'environments' as const,
+      id: e.id,
+      name: e.name,
+      rarity: e.rarity,
+      price: e.price,
+      karmaRequired: undefined,
+      unlocked: unlockedEnvs.includes(e.id),
+      equipped: (profile.equippedEnvironment ?? 'studio') === e.id,
+    }
+  }, [
+    activeCategory,
+    previewSkinId,
+    previewBoardId,
+    previewVfxId,
+    previewEnvId,
+    profile,
+  ])
+
+  const previewCta = getCtaProps(previewedMeta)
+  const previewRarity = RARITY_META[previewedMeta.rarity]
+
+  return (
+    <div className="space-y-5">
+      {/* Header Card */}
+      <div className="rc-card p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <h2 className="text-xl font-extrabold text-white flex items-center gap-2">
+            <Sparkles className="w-5 h-5 text-[#81b64c]" />
+            Cosmetics Workshop
+          </h2>
+          <p className="text-xs text-stone-400">
+            100% Fair · Zero Pay-to-Win. Tap any item to preview it live in 2D or 3D before unlocking!
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-xs font-bold">
+            <Coins className="w-4 h-4" />
+            Balance: {profile.coins} Blueprint Coins
+          </div>
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-xs font-bold">
+            <Award className="w-4 h-4" />
+            Mentor Karma: {profile.mentorKarma}
+          </div>
+        </div>
+      </div>
+
+      {/* Category Tabs, Search, Filter Chips & Sort */}
+      <div className="rc-card p-3 flex flex-col gap-3">
+        <div
+          role="tablist"
+          aria-label="Cosmetic categories"
+          className="flex flex-wrap gap-1.5"
+        >
+          {[
+            {
+              id: 'pieces' as const,
+              label: `Pieces (${PIECE_SKINS.length})`,
+              icon: Sparkles,
+              testId: 'store-tab-pieces',
+            },
+            {
+              id: 'boards' as const,
+              label: `Boards (${BOARD_THEMES.length})`,
+              icon: Palette,
+              testId: 'store-tab-boards',
+            },
+            {
+              id: 'fx' as const,
+              label: `Lock-In FX (${VFX_EFFECTS.length})`,
+              icon: Sparkles,
+              testId: 'store-tab-fx',
+            },
+            {
+              id: 'environments' as const,
+              label: `3D Environments (${ENVIRONMENTS.length})`,
+              icon: Sun,
+              testId: 'store-tab-environments',
+            },
+          ].map(({ id, label, icon: Icon, testId }) => {
+            const active = activeCategory === id
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={testId}
+                onClick={() => handleSelectCategory(id)}
+                className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg text-xs font-bold transition ${
+                  active
+                    ? 'bg-[#81b64c] text-white shadow'
+                    : 'bg-[#21201d] text-stone-300 hover:bg-[#3d3b38]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {label}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[160px]">
+            <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="Search cosmetics"
+              placeholder="Search skins, boards, FX..."
+              className="w-full min-h-[40px] pl-8 pr-3 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-[#81b64c]"
+            />
+          </div>
+
+          <div className="inline-flex rounded-lg bg-[#21201d] p-0.5 border border-[#3d3b38]">
+            {(['all', 'owned', 'locked'] as FilterMode[]).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => {
+                  soundEffects.playUiClick()
+                  setFilterMode(f)
+                }}
+                className={`min-h-[36px] px-2.5 py-1 rounded-md text-xs font-bold capitalize transition ${
+                  filterMode === f
+                    ? 'bg-[#3d3b38] text-white'
+                    : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
+
+          <select
+            aria-label="Sort cosmetics"
+            value={sortMode}
+            onChange={(e) => {
+              soundEffects.playUiClick()
+              setSortMode(e.target.value as SortMode)
+            }}
+            className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-bold text-stone-200 focus:outline-none focus:border-[#81b64c]"
+          >
+            <option value="rarity">Sort: Rarity</option>
+            <option value="price">Sort: Price</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Main Two-Column Catalogue + Mobile-First Sticky Live Preview */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_410px] gap-5 items-start">
+        {/* Card Grid */}
+        <div className="order-last lg:order-first">
+          {visibleItems.length === 0 ? (
+            <div className="rc-card p-8 text-center space-y-3">
+              <div className="text-sm font-extrabold text-white">
+                No cosmetics match your current filter
+              </div>
+              <p className="text-xs text-stone-400 max-w-sm mx-auto">
+                {searchQuery.trim()
+                  ? `Nothing found for "${searchQuery.trim()}" in ${activeCategory}.`
+                  : filterMode === 'owned'
+                    ? 'You have not unlocked any items in this filter yet — switch to All to preview everything!'
+                    : 'You already own every item in this category!'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEffects.playUiClick()
+                  setFilterMode('all')
+                  setSearchQuery('')
+                }}
+                className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 rounded-lg bg-[#81b64c] hover:bg-[#95bb4a] text-xs font-bold text-white transition"
+              >
+                Show All Items
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
+              {visibleItems.map((item) => {
+                const rStyle = RARITY_META[item.rarity]
+                const isPreviewed =
+                  previewSelection[item.category] === item.id ||
+                  (!previewSelection[item.category] && item.equipped)
+                const cta = getCtaProps(item)
+
+                return (
+                  <div
+                    key={item.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => handlePreviewItem(item.category, item.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        handlePreviewItem(item.category, item.id)
+                      }
+                    }}
+                    className={`rounded-xl p-4 border flex flex-col justify-between gap-3 cursor-pointer transition bg-[#302e2b] ${rStyle.borderClass} ${rStyle.glowClass} ${
+                      isPreviewed
+                        ? 'border-[#81b64c] ring-1 ring-[#81b64c]/60'
+                        : 'border-[#3d3b38] hover:border-stone-500'
+                    }`}
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full ${rStyle.badgeClass}`}
+                        >
+                          {rStyle.label}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {item.karmaRequired && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                              Karma {item.karmaRequired}
+                            </span>
+                          )}
+                          {isPreviewed && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-400/40">
+                              <Eye className="w-2.5 h-2.5" />
+                              Previewing
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Thumbnail Swatch */}
+                      {item.category === 'pieces' && (
+                        <div
+                          style={{
+                            background: `linear-gradient(90deg, ${activeBoardForSwatch.darkSquare} 0%, ${activeBoardForSwatch.darkSquare} 33.33%, ${activeBoardForSwatch.lightSquare} 33.33%, ${activeBoardForSwatch.lightSquare} 66.66%, ${activeBoardForSwatch.darkSquare} 66.66%, ${activeBoardForSwatch.darkSquare} 100%)`,
+                          }}
+                          className="h-16 rounded-lg border border-[#3d3b38] grid grid-cols-3 place-items-center px-1 shadow-inner overflow-hidden"
+                        >
+                          <ChessPieceSvg
+                            piece="k"
+                            color="w"
+                            skinId={item.id as PieceSkinId}
+                            className="w-11 h-11"
+                          />
+                          <ChessPieceSvg
+                            piece="n"
+                            color="b"
+                            skinId={item.id as PieceSkinId}
+                            className="w-11 h-11"
+                          />
+                          <ChessPieceSvg
+                            piece="p"
+                            color="b"
+                            skinId={item.id as PieceSkinId}
+                            className="w-10 h-10"
+                          />
+                        </div>
+                      )}
+
+                      {item.category === 'boards' && (() => {
+                        const boardCfg = getBoardTheme(item.id as BoardThemeId)
+                        const ov = getSurfaceOverlayStyle(boardCfg.surface)
+                        return (
+                          <div
+                            style={{
+                              borderColor: boardCfg.inlayHex ?? boardCfg.frameHex,
+                            }}
+                            className="h-16 rounded-lg overflow-hidden border-4 grid grid-cols-2 grid-rows-2 relative shadow-inner"
+                          >
+                            <span style={{ backgroundColor: boardCfg.lightSquare }} className="relative">
+                              {ov && <span style={ov} className="absolute inset-0" />}
+                            </span>
+                            <span style={{ backgroundColor: boardCfg.darkSquare }} className="relative">
+                              {ov && <span style={ov} className="absolute inset-0" />}
+                            </span>
+                            <span style={{ backgroundColor: boardCfg.darkSquare }} className="relative">
+                              {ov && <span style={ov} className="absolute inset-0" />}
+                            </span>
+                            <span style={{ backgroundColor: boardCfg.lightSquare }} className="relative">
+                              {ov && <span style={ov} className="absolute inset-0" />}
+                            </span>
+                          </div>
+                        )
+                      })()}
+
+                      {item.category === 'fx' && (() => {
+                        const vfxCfg = getVfxConfig(item.id as VfxId)
+                        return (
+                          <div className="h-16 rounded-lg bg-[#21201d] border border-[#3d3b38] flex items-center justify-center">
+                            <div
+                              style={{
+                                borderColor: vfxCfg.hex,
+                                boxShadow: `0 0 18px ${vfxCfg.hex}`,
+                              }}
+                              className="w-10 h-10 rounded-full border-4 flex items-center justify-center"
+                            >
+                              <div
+                                style={{ backgroundColor: vfxCfg.hex }}
+                                className="w-3 h-3 rounded-full"
+                              />
+                            </div>
+                          </div>
+                        )
+                      })()}
+
+                      {item.category === 'environments' && (() => {
+                        const envCfg = getEnvironment(item.id as EnvironmentId)
+                        return (
+                          <div
+                            style={{
+                              background: `linear-gradient(180deg, ${envCfg.bgTop}, ${envCfg.bgBottom})`,
+                            }}
+                            className="h-16 rounded-lg border border-[#3d3b38] relative flex items-center justify-center overflow-hidden"
+                          >
+                            {envCfg.stars && (
+                              <span className="absolute top-1.5 right-2 text-[10px] text-white/80">
+                                ✦ ✧ ✦
+                              </span>
+                            )}
+                            <ChessPieceSvg
+                              piece="k"
+                              color="w"
+                              skinId={previewSkinId}
+                              className="w-11 h-11"
+                            />
+                          </div>
+                        )
+                      })()}
+
+                      <div>
+                        <div className="text-sm font-extrabold text-white">{item.name}</div>
+                        <p className="text-xs text-stone-400 mt-0.5 leading-snug">
+                          {item.description}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={cta.disabled}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleAction(item)
+                      }}
+                      className={`w-full min-h-[40px] py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${cta.cls}`}
+                    >
+                      {cta.isCheck && <Check className="w-3.5 h-3.5" />}
+                      {cta.isLock && <Lock className="w-3.5 h-3.5" />}
+                      {cta.label}
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Mobile-First Collapsible + Desktop Sticky Live Preview Panel */}
+        <div
+          data-testid="store-preview"
+          className="order-first lg:order-last rc-card p-3.5 sm:p-4 space-y-3 lg:sticky lg:top-20 shadow-xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400">
+                Live Preview
+              </div>
+              <div className="text-sm font-extrabold text-white truncate">
+                {previewedMeta.name}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <ViewModeToggle
+                value={profile.boardViewMode}
+                onChange={(mode) => {
+                  soundEffects.playUiClick()
+                  onChangeViewMode(mode)
+                }}
+                size="sm"
+              />
+              <button
+                type="button"
+                aria-expanded={mobilePreviewOpen}
+                onClick={() => {
+                  soundEffects.playUiClick()
+                  setMobilePreviewOpen((prev) => !prev)
+                }}
+                className="lg:hidden inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-bold text-stone-200"
+              >
+                {mobilePreviewOpen ? (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5" /> Hide
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5" /> Show
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className={mobilePreviewOpen ? 'space-y-3' : 'hidden lg:block lg:space-y-3'}>
+            <div
+              className="relative rounded-xl transition-shadow duration-300"
+              style={
+                fxPulsing
+                  ? {
+                      boxShadow: `0 0 0 3px ${previewVfxCfg.hex}, 0 0 28px ${previewVfxCfg.hex}`,
+                    }
+                  : undefined
+              }
+            >
+              <ChessBoardView
+                chess={previewChess}
+                interactive={false}
+                skinId={previewSkinId}
+                boardThemeId={previewBoardId}
+                vfxId={previewVfxId}
+                environmentId={previewEnvId}
+                viewMode={profile.boardViewMode}
+                showGhostOverlay={true}
+                highlightSpecsOnly={true}
+                targetMode="spotlight"
+                targetSpecs={previewTargetSpecs}
+                matchedSquares={fxResetTick ? [] : previewMatched}
+                sizeClass="w-full max-w-[320px] lg:max-w-none mx-auto"
+              />
+              {fxPulsing && (
+                <div
+                  aria-live="polite"
+                  className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-full text-[11px] font-extrabold text-white shadow-lg animate-pulse"
+                  style={{
+                    backgroundColor: 'rgba(15, 20, 18, 0.88)',
+                    border: `1.5px solid ${previewVfxCfg.hex}`,
+                    boxShadow: `0 0 16px ${previewVfxCfg.hex}`,
+                  }}
+                >
+                  ✦ {previewVfxCfg.name} Lock-In!
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-stone-400">
+                  Mode: <strong className="text-stone-200">{profile.boardViewMode.toUpperCase()}</strong> ·{' '}
+                  {previewedMeta.equipped ? 'Currently Equipped' : 'Previewing'}
+                </span>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${previewRarity.badgeClass}`}>
+                  {previewRarity.label}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleTestLockInFx}
+                  className="flex-1 min-w-[140px] min-h-[40px] px-3 py-2 rounded-lg bg-[#21201d] hover:bg-[#3d3b38] border border-[#4a4742] text-xs font-bold text-emerald-300 inline-flex items-center justify-center gap-1.5 transition"
+                >
+                  <Zap className="w-3.5 h-3.5" style={{ color: previewVfxCfg.hex }} />
+                  Test Lock-In FX
+                </button>
+
+                {!previewedMeta.equipped && (
+                  <button
+                    type="button"
+                    onClick={() => handleAction(previewedMeta)}
+                    className={`flex-1 min-w-[140px] min-h-[40px] px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${previewCta.cls}`}
+                  >
+                    {previewCta.isLock && <Lock className="w-3.5 h-3.5" />}
+                    {previewCta.label === 'Unlock Free with Karma!'
+                      ? `Claim (${previewedMeta.karmaRequired} Karma)`
+                      : previewCta.label}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <Toast message={toastMsg} onDismiss={() => setToastMsg(null)} />
+    </div>
+  )
+}

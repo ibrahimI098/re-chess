@@ -1,0 +1,575 @@
+import { Chess, type Color, type PieceSymbol, type Square } from 'chess.js'
+
+const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const
+
+export interface SenseiDiagnostic {
+  id: string
+  severity: 'danger' | 'flaw' | 'advice' | 'praise'
+  title: string
+  message: string
+}
+
+const PIECE_VALUES: Record<PieceSymbol, number> = {
+  p: 1,
+  n: 3,
+  b: 3,
+  r: 5,
+  q: 9,
+  k: 100,
+}
+
+const PIECE_FRIENDLY: Record<PieceSymbol, string> = {
+  p: 'Pawn',
+  n: 'Knight (Horse)',
+  b: 'Bishop',
+  r: 'Rook',
+  q: 'Queen',
+  k: 'King',
+}
+
+function sqToCoords(sq: Square): { f: number; r: number } {
+  return {
+    f: FILES.indexOf(sq[0] as (typeof FILES)[number]),
+    r: Number(sq[1]) - 1, // 0..7
+  }
+}
+
+function coordsToSq(f: number, r: number): Square | null {
+  if (f < 0 || f > 7 || r < 0 || r > 7) return null
+  return `${FILES[f]}${r + 1}` as Square
+}
+
+/**
+ * Counts how many pieces of `attackerColor` directly attack (or defend, if same color) `targetSq`.
+ * Works independently of whose turn it currently is.
+ */
+function countAttackersOnSquare(
+  chess: Chess,
+  targetSq: Square,
+  attackerColor: Color
+): Array<{ square: Square; type: PieceSymbol }> {
+  const attackers: Array<{ square: Square; type: PieceSymbol }> = []
+  const { f: tf, r: tr } = sqToCoords(targetSq)
+
+  // Check Pawn attacks onto (tf, tr)
+  const pawnDir = attackerColor === 'w' ? -1 : 1 // attacker stands behind target
+  for (const df of [-1, 1]) {
+    const pSq = coordsToSq(tf + df, tr + pawnDir)
+    if (pSq) {
+      const p = chess.get(pSq)
+      if (p && p.color === attackerColor && p.type === 'p') {
+        attackers.push({ square: pSq, type: 'p' })
+      }
+    }
+  }
+
+  // Check Knight attacks
+  const knightOffsets = [
+    [1, 2],
+    [2, 1],
+    [2, -1],
+    [1, -2],
+    [-1, -2],
+    [-2, -1],
+    [-2, 1],
+    [-1, 2],
+  ]
+  for (const [df, dr] of knightOffsets) {
+    const kSq = coordsToSq(tf + df, tr + dr)
+    if (kSq) {
+      const p = chess.get(kSq)
+      if (p && p.color === attackerColor && p.type === 'n') {
+        attackers.push({ square: kSq, type: 'n' })
+      }
+    }
+  }
+
+  // Check King adjacency
+  for (let df = -1; df <= 1; df++) {
+    for (let dr = -1; dr <= 1; dr++) {
+      if (df === 0 && dr === 0) continue
+      const kSq = coordsToSq(tf + df, tr + dr)
+      if (kSq) {
+        const p = chess.get(kSq)
+        if (p && p.color === attackerColor && p.type === 'k') {
+          attackers.push({ square: kSq, type: 'k' })
+        }
+      }
+    }
+  }
+
+  // Check Sliding Rays: Orthogonal (Rook/Queen) & Diagonal (Bishop/Queen)
+  const orthoDirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]
+  for (const [df, dr] of orthoDirs) {
+    for (let step = 1; step < 8; step++) {
+      const s = coordsToSq(tf + df * step, tr + dr * step)
+      if (!s) break
+      const p = chess.get(s)
+      if (!p) continue
+      if (p.color === attackerColor && (p.type === 'r' || p.type === 'q')) {
+        attackers.push({ square: s, type: p.type })
+      }
+      break
+    }
+  }
+
+  const diagDirs = [
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ]
+  for (const [df, dr] of diagDirs) {
+    for (let step = 1; step < 8; step++) {
+      const s = coordsToSq(tf + df * step, tr + dr * step)
+      if (!s) break
+      const p = chess.get(s)
+      if (!p) continue
+      if (p.color === attackerColor && (p.type === 'b' || p.type === 'q')) {
+        attackers.push({ square: s, type: p.type })
+      }
+      break
+    }
+  }
+
+  return attackers
+}
+
+/**
+ * Detects own non-king pieces that are absolutely pinned to `color`'s King
+ * along an orthogonal or diagonal ray by an enemy sliding piece.
+ */
+function findPinnedPieceTypes(
+  chess: Chess,
+  kingSq: Square,
+  color: Color
+): Set<PieceSymbol> {
+  const pinned = new Set<PieceSymbol>()
+  const opp: Color = color === 'w' ? 'b' : 'w'
+  const { f: kf, r: kr } = sqToCoords(kingSq)
+
+  const rays: Array<{ df: number; dr: number; sliders: readonly PieceSymbol[] }> = [
+    { df: 1, dr: 0, sliders: ['r', 'q'] },
+    { df: -1, dr: 0, sliders: ['r', 'q'] },
+    { df: 0, dr: 1, sliders: ['r', 'q'] },
+    { df: 0, dr: -1, sliders: ['r', 'q'] },
+    { df: 1, dr: 1, sliders: ['b', 'q'] },
+    { df: 1, dr: -1, sliders: ['b', 'q'] },
+    { df: -1, dr: 1, sliders: ['b', 'q'] },
+    { df: -1, dr: -1, sliders: ['b', 'q'] },
+  ]
+
+  for (const { df, dr, sliders } of rays) {
+    let shieldedPiece: PieceSymbol | null = null
+    for (let step = 1; step < 8; step++) {
+      const sq = coordsToSq(kf + df * step, kr + dr * step)
+      if (!sq) break
+      const cell = chess.get(sq)
+      if (!cell) continue
+      if (!shieldedPiece) {
+        if (cell.color === color && cell.type !== 'k') {
+          shieldedPiece = cell.type
+        } else {
+          break
+        }
+      } else {
+        if (cell.color === opp && sliders.includes(cell.type)) {
+          pinned.add(shieldedPiece)
+        }
+        break
+      }
+    }
+  }
+
+  return pinned
+}
+
+/**
+ * Detects active non-pawn, non-king pieces belonging to `turn` that have left the
+ * back rank (or after ply 6) and have ZERO safe legal moves (trapped or suffocated).
+ */
+function findTrappedPieceTypes(
+  chess: Chess,
+  turn: Color,
+  sanHistoryLength: number
+): Set<PieceSymbol> {
+  const trapped = new Set<PieceSymbol>()
+  if (sanHistoryLength < 4 || chess.inCheck()) return trapped
+
+  const opp: Color = turn === 'w' ? 'b' : 'w'
+  const backRank = turn === 'w' ? 7 : 0 // board row index
+  const board = chess.board()
+  const legal = chess.moves({ verbose: true })
+
+  const movesByFrom = new Map<Square, typeof legal>()
+  for (let i = 0; i < legal.length; i++) {
+    const m = legal[i]
+    const list = movesByFrom.get(m.from)
+    if (list) list.push(m)
+    else movesByFrom.set(m.from, [m])
+  }
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const cell = board[r][c]
+      if (!cell || cell.color !== turn || cell.type === 'p' || cell.type === 'k') {
+        continue
+      }
+      // Only flag back-rank pieces after opening development has started (avoid flagging normal starting Rooks/Bishops)
+      if (r === backRank && (cell.type === 'r' || cell.type === 'b' || sanHistoryLength < 10)) {
+        continue
+      }
+      const sq = `${FILES[c]}${8 - r}` as Square
+      const pieceMoves = movesByFrom.get(sq) ?? []
+      if (pieceMoves.length === 0) {
+        trapped.add(cell.type)
+        continue
+      }
+      // If currently threatened or advanced off back rank, check if every destination is unsafe
+      const isThreatened = countAttackersOnSquare(chess, sq, opp).length > 0
+      if (!isThreatened && r === backRank) continue
+
+      let hasSafeEscape = false
+      for (let i = 0; i < pieceMoves.length; i++) {
+        const m = pieceMoves[i]
+        if (m.captured && PIECE_VALUES[m.captured] >= PIECE_VALUES[cell.type]) {
+          hasSafeEscape = true
+          break
+        }
+        const destAttackers = countAttackersOnSquare(chess, m.to, opp)
+        if (destAttackers.length === 0) {
+          hasSafeEscape = true
+          break
+        }
+        const cheapestDestAttacker = Math.min(
+          ...destAttackers.map((a) => PIECE_VALUES[a.type])
+        )
+        const destDefenders = countAttackersOnSquare(chess, m.to, turn)
+        if (
+          cheapestDestAttacker >= PIECE_VALUES[cell.type] &&
+          destDefenders.length >= destAttackers.length
+        ) {
+          hasSafeEscape = true
+          break
+        }
+      }
+      if (!hasSafeEscape && (isThreatened || r !== backRank)) {
+        trapped.add(cell.type)
+      }
+    }
+  }
+
+  return trapped
+}
+
+/**
+ * Sensei Strategic Analyzer (ZERO hand-holding):
+ * Evaluates live chess structure, hanging/endangered pieces, pins, trapped pieces,
+ * King safety, development, and center control WITHOUT ever printing specific move
+ * notations or board square coordinates.
+ */
+export function analyzePositionForSensei(
+  chess: Chess,
+  targetChess: Chess,
+  sanHistory: string[]
+): SenseiDiagnostic[] {
+  const diagnostics: SenseiDiagnostic[] = []
+  const turn: Color = chess.turn()
+  const opp: Color = turn === 'w' ? 'b' : 'w'
+  const sideName = turn === 'w' ? 'White' : 'Black'
+
+  // 1. Check Alert (no move giveaway)
+  if (chess.inCheck()) {
+    diagnostics.push({
+      id: 'sensei-check',
+      severity: 'danger',
+      title: `${sideName}'s King Is Under Direct Attack`,
+      message: `Your ${sideName} King is in Check! Look closely at the attacking path — decide whether blocking, capturing, or stepping the King away fits your blueprint best.`,
+    })
+  }
+
+  // 2. Endangered / Hanging Pieces (Knights, Bishops, Pawns, Rooks, Queen)
+  const board = chess.board()
+  const endangeredByType = new Set<PieceSymbol>()
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const cell = board[r][c]
+      if (!cell || cell.color !== turn || cell.type === 'k') continue
+      const sq = `${FILES[c]}${8 - r}` as Square
+      const attackers = countAttackersOnSquare(chess, sq, opp)
+      if (attackers.length === 0) continue
+
+      const defenders = countAttackersOnSquare(chess, sq, turn)
+      const cheapestAttacker = Math.min(...attackers.map((a) => PIECE_VALUES[a.type]))
+
+      const isHanging = defenders.length === 0
+      const isBadTrade = cheapestAttacker < PIECE_VALUES[cell.type]
+      const outnumbered = attackers.length > defenders.length
+
+      if (isHanging || isBadTrade || outnumbered) {
+        endangeredByType.add(cell.type)
+      }
+    }
+  }
+
+  if (endangeredByType.has('q')) {
+    diagnostics.push({
+      id: 'danger-Queen',
+      severity: 'danger',
+      title: `${sideName}'s Queen Is Endangered`,
+      message:
+        'Careful — your Queen is exposed to enemy capture without safe trade value. Evaluate her safety before advancing other pieces.',
+    })
+  }
+  if (endangeredByType.has('r')) {
+    diagnostics.push({
+      id: 'danger-Rook',
+      severity: 'danger',
+      title: `${sideName}'s Rook Is Endangered`,
+      message:
+        'Careful — one of your Rooks is exposed to enemy capture without sufficient protection. Reinforce or reposition it safely.',
+    })
+  }
+  if (endangeredByType.has('n')) {
+    diagnostics.push({
+      id: 'danger-knight',
+      severity: 'danger',
+      title: 'Knight (Horse) In Danger',
+      message:
+        'Your Knight (Horse) is about to be taken over or lacks solid defenders! Plan carefully before leaving it exposed.',
+    })
+  }
+  if (endangeredByType.has('b')) {
+    diagnostics.push({
+      id: 'danger-bishop',
+      severity: 'danger',
+      title: 'Bishops Under Threat',
+      message:
+        'One of your Bishops is in danger along an active enemy line without sufficient backup.',
+    })
+  }
+  if (endangeredByType.has('p')) {
+    diagnostics.push({
+      id: 'danger-pawn',
+      severity: 'danger',
+      title: 'Unprotected Pawn Structure',
+      message:
+        'One or more of your Pawns are in danger! Remember pawns cannot step backward once pushed.',
+    })
+  }
+
+  // Locate current side's King
+  const kingSq = (() => {
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const cell = board[r][c]
+        if (cell && cell.color === turn && cell.type === 'k') {
+          return `${FILES[c]}${8 - r}` as Square
+        }
+      }
+    }
+    return turn === 'w' ? ('e1' as Square) : ('e8' as Square)
+  })()
+
+  // 3. Absolute Pin Detection
+  const pinnedTypes = findPinnedPieceTypes(chess, kingSq, turn)
+  if (pinnedTypes.size > 0) {
+    const pinnedNames = Array.from(pinnedTypes).map((t) => PIECE_FRIENDLY[t])
+    diagnostics.push({
+      id: 'flaw-pinned-piece',
+      severity: 'flaw',
+      title: `Pinned ${pinnedNames[0]} Shielding Your King`,
+      message: `One of your ${pinnedNames.join(' / ')} pieces is pinned directly in front of your King along an enemy line and cannot freely leave its post. Look for ways to break the alignment or add extra support.`,
+    })
+  }
+
+  // 4. Trapped / Zero-Mobility Piece Detection
+  const trappedTypes = findTrappedPieceTypes(chess, turn, sanHistory.length)
+  if (trappedTypes.size > 0) {
+    const trappedNames = Array.from(trappedTypes).map((t) => PIECE_FRIENDLY[t])
+    diagnostics.push({
+      id: 'flaw-trapped-piece',
+      severity: 'flaw',
+      title: `Trapped ${trappedNames[0]} With No Safe Escape`,
+      message: `Your ${trappedNames.join(' / ')} is hemmed in with no safe retreat right now. Create breathing room or clear an escape path before it gets captured.`,
+    })
+  }
+
+  // 5. King Safety & Pawn Shield Weakness
+  const fPawnMissingOrPushed =
+    turn === 'w' ? chess.get('f2')?.type !== 'p' : chess.get('f7')?.type !== 'p'
+  const gPawnPushedFar =
+    turn === 'w'
+      ? chess.get('g2')?.type !== 'p' && chess.get('g3')?.type !== 'p'
+      : chess.get('g7')?.type !== 'p' && chess.get('g6')?.type !== 'p'
+
+  const kingRank = Number(kingSq[1])
+  const kingFile = FILES.indexOf(kingSq[0] as (typeof FILES)[number])
+  const kingExposedInOpen =
+    (turn === 'w' && kingRank >= 3) || (turn === 'b' && kingRank <= 6)
+  const kingUnprotectedInCenter =
+    (kingSq === 'e1' || kingSq === 'e8' || kingSq[1] === '2' || kingSq[1] === '7') &&
+    fPawnMissingOrPushed
+
+  // Check castled King's own pawn shield (at least 2 shield pawns missing/pushed far)
+  let castledShieldBroken = false
+  if ((turn === 'w' && kingRank === 1) || (turn === 'b' && kingRank === 8)) {
+    const shieldRankA = turn === 'w' ? 2 : 7
+    const shieldRankB = turn === 'w' ? 3 : 6
+    if (kingFile >= 6) {
+      let intactShield = 0
+      for (const f of ['f', 'g', 'h'] as const) {
+        const pA = chess.get(`${f}${shieldRankA}` as Square)
+        const pB = chess.get(`${f}${shieldRankB}` as Square)
+        if ((pA?.color === turn && pA.type === 'p') || (pB?.color === turn && pB.type === 'p')) {
+          intactShield++
+        }
+      }
+      if (intactShield <= 1) castledShieldBroken = true
+    } else if (kingFile <= 2) {
+      let intactShield = 0
+      for (const f of ['a', 'b', 'c'] as const) {
+        const pA = chess.get(`${f}${shieldRankA}` as Square)
+        const pB = chess.get(`${f}${shieldRankB}` as Square)
+        if ((pA?.color === turn && pA.type === 'p') || (pB?.color === turn && pB.type === 'p')) {
+          intactShield++
+        }
+      }
+      if (intactShield <= 1) castledShieldBroken = true
+    }
+  }
+
+  if (
+    kingExposedInOpen ||
+    kingUnprotectedInCenter ||
+    castledShieldBroken ||
+    (fPawnMissingOrPushed && gPawnPushedFar)
+  ) {
+    diagnostics.push({
+      id: 'flaw-king-shield',
+      severity: 'flaw',
+      title: 'King Shield Weakened',
+      message: kingExposedInOpen
+        ? 'Your King has stepped out into open territory without pawn cover, creating serious tactical vulnerability.'
+        : 'Your pawns are in a risky position around the King, opening dangerous diagonals and leaving your King vulnerable.',
+    })
+  }
+
+  // 6. Repetitive / Undeveloped Strategy Flaw Detection
+  let backRankMinorLeft = 0
+  const homeSquares: Square[] =
+    turn === 'w' ? ['b1', 'c1', 'f1', 'g1'] : ['b8', 'c8', 'f8', 'g8']
+  for (const sq of homeSquares) {
+    const p = chess.get(sq)
+    if (p && p.color === turn && (p.type === 'n' || p.type === 'b')) {
+      backRankMinorLeft++
+    }
+  }
+  const queenHomeSq: Square = turn === 'w' ? 'd1' : 'd8'
+  const queenLeftEarly =
+    sanHistory.length >= 2 &&
+    sanHistory.length <= 10 &&
+    backRankMinorLeft >= 3 &&
+    !(chess.get(queenHomeSq)?.color === turn && chess.get(queenHomeSq)?.type === 'q')
+
+  if (sanHistory.length >= 6 && backRankMinorLeft >= 3) {
+    diagnostics.push({
+      id: 'flaw-development',
+      severity: 'flaw',
+      title: 'Strategy Flaw: Delayed Piece Development',
+      message:
+        'Please be aware that your strategy has a flaw — moving the same area repeatedly while several Knights and Bishops stay sleeping on the back rank slows down your blueprint.',
+    })
+  } else if (queenLeftEarly) {
+    diagnostics.push({
+      id: 'flaw-early-queen',
+      severity: 'flaw',
+      title: 'Early Queen Exposure',
+      message:
+        'Your Queen ventured out while most Knights and Bishops are still undeveloped — bringing out minor pieces first builds a much sturdier foundation.',
+    })
+  }
+
+  // 7. Conceptual Comparison against Target Blueprint (strictly zero square coordinates leaked!)
+  const targetBoard = targetChess.board()
+  let targetCenterControl = 0
+  let curCenterControl = 0
+  for (const r of [3, 4]) {
+    for (const c of [2, 3, 4, 5]) {
+      const tCell = targetBoard[r][c]
+      const cCell = board[r][c]
+      if (tCell && tCell.color === turn) targetCenterControl += c === 3 || c === 4 ? 2 : 1
+      if (cCell && cCell.color === turn) curCenterControl += c === 3 || c === 4 ? 2 : 1
+    }
+  }
+  // Also count active central influence from current side's pieces on the 4 core center squares
+  const coreCenterSqs: Square[] = ['d4', 'e4', 'd5', 'e5']
+  let curCenterInfluence = 0
+  let targetCenterInfluence = 0
+  for (const cSq of coreCenterSqs) {
+    if (countAttackersOnSquare(chess, cSq, turn).length > 0) curCenterInfluence++
+    if (countAttackersOnSquare(targetChess, cSq, turn).length > 0) targetCenterInfluence++
+  }
+
+  if (
+    targetCenterControl > curCenterControl + 1 ||
+    (targetCenterInfluence >= 3 && curCenterInfluence <= 1 && sanHistory.length >= 2)
+  ) {
+    diagnostics.push({
+      id: 'advice-center',
+      severity: 'advice',
+      title: 'Central Presence Still Needed',
+      message:
+        'Notice how the target formation stakes out strong central territory. Think about bringing central Pawns and minor pieces closer to the middle of the board.',
+    })
+  }
+
+  // Check if target castled (kingside or queenside, White or Black) while current position hasn't
+  const rankStr = turn === 'w' ? '1' : '8'
+  const targetCastledKingside =
+    targetChess.get(`g${rankStr}` as Square)?.type === 'k' &&
+    targetChess.get(`f${rankStr}` as Square)?.type === 'r'
+  const curCastledKingside =
+    chess.get(`g${rankStr}` as Square)?.type === 'k' &&
+    chess.get(`f${rankStr}` as Square)?.type === 'r'
+  const targetCastledQueenside =
+    targetChess.get(`c${rankStr}` as Square)?.type === 'k' &&
+    targetChess.get(`d${rankStr}` as Square)?.type === 'r'
+  const curCastledQueenside =
+    chess.get(`c${rankStr}` as Square)?.type === 'k' &&
+    chess.get(`d${rankStr}` as Square)?.type === 'r'
+
+  if (
+    sanHistory.length >= 4 &&
+    ((targetCastledKingside && !curCastledKingside) ||
+      (targetCastledQueenside && !curCastledQueenside))
+  ) {
+    const flank = targetCastledKingside ? 'Kingside' : 'Queenside'
+    diagnostics.push({
+      id: 'advice-castle',
+      severity: 'advice',
+      title: 'King Shelter Opportunity',
+      message: `Look at the target structure — clearing the path between your ${flank} pieces allows your King and Rook to tuck safely into a castled fortress.`,
+    })
+  }
+
+  if (diagnostics.length === 0) {
+    diagnostics.push({
+      id: 'praise-solid',
+      severity: 'praise',
+      title: 'Clean, Balanced Formation',
+      message:
+        sanHistory.length === 0
+          ? 'Fresh board! Observe which Pawns open lines for Bishops and where the Knights jump to reach the target blueprint.'
+          : `Good discipline! No ${PIECE_FRIENDLY.n}s, Bishops, or Pawns are hanging right now. Keep scanning two steps ahead to match the remaining blueprint pieces.`,
+    })
+  }
+
+  return diagnostics
+}
