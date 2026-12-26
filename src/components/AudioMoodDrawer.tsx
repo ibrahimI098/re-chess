@@ -12,6 +12,7 @@ import {
   Play,
   Sparkles,
   TrainFront,
+  Vibrate,
   Volume2,
   VolumeX,
   Waves,
@@ -21,10 +22,12 @@ import {
 import { type ComponentType, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AMBIENT_MOODS,
+  COZY_PRESETS,
   type AmbientMoodCategory,
   type AmbientMoodConfig,
   type AmbientMoodIconName,
   type AmbientMoodId,
+  type CozyPreset,
   ambientSoundscapes,
   getAmbientMood,
 } from '../audio/ambientSoundscapes'
@@ -41,6 +44,11 @@ export interface AudioMoodDrawerProps {
   onChangeAmbientVolume: (volume: number) => void
   onToggleMute: () => void
   onToggleAutoMatch: () => void
+  ambientVisualsEnabled?: boolean
+  onToggleAmbientVisuals?: (enabled: boolean) => void
+  hapticsEnabled?: boolean
+  onToggleHaptics?: (enabled: boolean) => void
+  onApplyCozyPreset?: (preset: CozyPreset) => void
 }
 
 const MOOD_ICONS: Record<AmbientMoodIconName, ComponentType<{ className?: string }>> = {
@@ -80,6 +88,11 @@ export function AudioMoodDrawer({
   onChangeAmbientVolume,
   onToggleMute,
   onToggleAutoMatch,
+  ambientVisualsEnabled = true,
+  onToggleAmbientVisuals,
+  hapticsEnabled = true,
+  onToggleHaptics,
+  onApplyCozyPreset,
 }: AudioMoodDrawerProps) {
   const [open, setOpen] = useState(false)
   const [previewPulse, setPreviewPulse] = useState(false)
@@ -145,10 +158,10 @@ export function AudioMoodDrawer({
 
   const handleTestSfx = () => {
     soundEffects.unlockAudio()
-    soundEffects.playMove()
+    soundEffects.playMove(undefined, 'n')
     setPreviewPulse(true)
     const snapTimer = setTimeout(() => {
-      soundEffects.playSnapMatch()
+      soundEffects.playSnapMatch(2)
     }, 150)
     const pulseTimer = setTimeout(() => {
       setPreviewPulse(false)
@@ -161,6 +174,17 @@ export function AudioMoodDrawer({
     ambientSoundscapes.unlockAudio()
     soundEffects.playUiClick()
     onSelectMood(nextMood)
+  }
+
+  const handlePickCozyPreset = (preset: CozyPreset) => {
+    soundEffects.unlockAudio()
+    ambientSoundscapes.unlockAudio()
+    soundEffects.playUiClick()
+    if (onApplyCozyPreset) {
+      onApplyCozyPreset(preset)
+    } else {
+      onSelectMood(preset.moodId)
+    }
   }
 
   const handleMuteClick = () => {
@@ -187,23 +211,40 @@ export function AudioMoodDrawer({
         }}
         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rc-btn-ghost text-xs font-bold relative touch-manipulation"
       >
-        <ActiveIcon
-          className={`w-3.5 h-3.5 shrink-0 ${
-            muted
-              ? 'text-stone-400'
-              : isAmbientActive
-                ? 'text-[#81b64c]'
-                : 'text-stone-200'
-          }`}
-        />
+        <span
+          className="inline-flex items-center justify-center shrink-0"
+          style={isAmbientActive ? { color: activeMood.accentHex } : undefined}
+        >
+          <ActiveIcon
+            className={`w-3.5 h-3.5 shrink-0 ${
+              muted
+                ? 'text-stone-400'
+                : isAmbientActive
+                  ? ''
+                  : 'text-stone-200'
+            }`}
+          />
+        </span>
         <span className="hidden sm:inline max-w-[76px] truncate">
           {muted ? 'Muted' : mood === 'off' ? 'SFX' : activeMood.shortLabel}
         </span>
         {isAmbientActive && (
           <span
             aria-hidden="true"
-            className="w-1.5 h-1.5 rounded-full bg-[#81b64c] shrink-0"
-          />
+            className="relative inline-flex w-2 h-2 shrink-0 items-center justify-center"
+          >
+            <span
+              className="absolute inset-0 rounded-full opacity-55 animate-ping motion-reduce:animate-none"
+              style={{ backgroundColor: activeMood.accentHex }}
+            />
+            <span
+              className="relative w-1.5 h-1.5 rounded-full"
+              style={{
+                backgroundColor: activeMood.accentHex,
+                boxShadow: `0 0 8px ${activeMood.accentHex}`,
+              }}
+            />
+          </span>
         )}
       </button>
 
@@ -232,7 +273,10 @@ export function AudioMoodDrawer({
             {/* Header */}
             <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#3d3b38] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
-                <Headphones className="w-4 h-4 text-[#81b64c] shrink-0" />
+                <Headphones
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: isAmbientActive ? activeMood.accentHex : '#81b64c' }}
+                />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <h3 className="text-xs font-extrabold text-white truncate">
@@ -243,7 +287,7 @@ export function AudioMoodDrawer({
                     </span>
                   </div>
                   <p className="text-[11px] text-stone-400 truncate">
-                    {muted ? 'All audio muted' : activeMood.name}
+                    {muted ? 'All audio muted' : activeMood.moodLine}
                   </p>
                 </div>
               </div>
@@ -285,6 +329,62 @@ export function AudioMoodDrawer({
 
             {/* Scrollable Body */}
             <div className="overflow-y-auto p-3.5 space-y-3.5">
+              {/* 1-Tap Cozy Presets */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-stone-300">
+                    1-Tap Cozy Presets
+                  </span>
+                  <span className="text-[10px] text-stone-400">
+                    Sound + Studio Theme
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {COZY_PRESETS.map((preset) => {
+                    const PresetIcon = MOOD_ICONS[preset.iconName] ?? Sparkles
+                    const isActive = mood === preset.moodId && !muted
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`cozy-preset-${preset.id}`}
+                        aria-pressed={isActive}
+                        onClick={() => handlePickCozyPreset(preset)}
+                        style={
+                          isActive
+                            ? {
+                                borderColor: preset.accentHex,
+                                backgroundColor: `${preset.accentHex}1c`,
+                              }
+                            : undefined
+                        }
+                        className={`flex flex-col items-start gap-1 p-2 rounded-xl border text-left transition ${
+                          isActive
+                            ? 'ring-1 ring-white/15'
+                            : 'border-[#3d3b38] bg-[#21201d] hover:bg-[#302e2b] hover:border-[#4a4742]'
+                        }`}
+                      >
+                        <span
+                          className="w-5 h-5 rounded-md flex items-center justify-center shrink-0"
+                          style={{
+                            backgroundColor: isActive ? preset.accentHex : `${preset.accentHex}24`,
+                            color: isActive ? '#141210' : preset.accentHex,
+                          }}
+                        >
+                          <PresetIcon className="w-3 h-3" />
+                        </span>
+                        <span className="text-[10px] font-extrabold text-white leading-tight truncate w-full">
+                          {preset.name}
+                        </span>
+                        <span className="text-[9px] text-stone-400 leading-tight line-clamp-1 w-full">
+                          {preset.subtitle}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
               {/* Volume Sliders & Controls */}
               <div className="rounded-xl border border-[#3d3b38] bg-[#21201d] p-3 space-y-3">
                 {/* SFX Volume */}
@@ -294,10 +394,10 @@ export function AudioMoodDrawer({
                       htmlFor="rc-sfx-volume-slider"
                       className="text-[11px] font-bold text-stone-200"
                     >
-                      Board Foley &amp; SFX
+                      Board Sounds
                     </label>
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-mono text-stone-400 w-8 text-right">
+                      <span className="text-[11px] font-mono tabular-nums text-stone-400 w-8 text-right">
                         {safeSfxPct}%
                       </span>
                       <button
@@ -311,7 +411,7 @@ export function AudioMoodDrawer({
                         }`}
                       >
                         <Play className="w-2.5 h-2.5 fill-current" />
-                        <span>Test SFX</span>
+                        <span>Preview</span>
                       </button>
                     </div>
                   </div>
@@ -342,7 +442,7 @@ export function AudioMoodDrawer({
                     >
                       Atmosphere Volume
                     </label>
-                    <span className="text-[11px] font-mono text-stone-400">
+                    <span className="text-[11px] font-mono tabular-nums text-stone-400">
                       {safeAmbientPct}%
                     </span>
                   </div>
@@ -397,6 +497,78 @@ export function AudioMoodDrawer({
                     />
                   </button>
                 </div>
+
+                {/* Living atmosphere visuals toggle */}
+                {onToggleAmbientVisuals && (
+                  <div className="pt-2 border-t border-[#3d3b38] flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-stone-200">
+                        <CloudRain className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        <span>Living atmosphere visuals</span>
+                      </div>
+                      <p className="text-[10px] text-stone-400 leading-snug mt-0.5">
+                        Soft drifting rain, embers, and sunlight synced to your soundscape
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={ambientVisualsEnabled}
+                      data-testid="audio-toggle-ambient-visuals"
+                      onClick={() => {
+                        soundEffects.playUiClick()
+                        onToggleAmbientVisuals(!ambientVisualsEnabled)
+                      }}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition ${
+                        ambientVisualsEnabled
+                          ? 'bg-[#81b64c] border-[#81b64c]'
+                          : 'bg-[#302e2b] border-[#4a4742]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition ${
+                          ambientVisualsEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
+
+                {/* Touch haptics toggle */}
+                {onToggleHaptics && (
+                  <div className="pt-2 border-t border-[#3d3b38] flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-stone-200">
+                        <Vibrate className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span>Touch haptics</span>
+                      </div>
+                      <p className="text-[10px] text-stone-400 leading-snug mt-0.5">
+                        Subtle tactile taps on piece pickups, captures, and lock-ins
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={hapticsEnabled}
+                      data-testid="audio-toggle-haptics"
+                      onClick={() => {
+                        soundEffects.playUiClick()
+                        onToggleHaptics(!hapticsEnabled)
+                      }}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition ${
+                        hapticsEnabled
+                          ? 'bg-[#81b64c] border-[#81b64c]'
+                          : 'bg-[#302e2b] border-[#4a4742]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition ${
+                          hapticsEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* 12 Free Atmospheres Grouped by Category */}
@@ -428,17 +600,28 @@ export function AudioMoodDrawer({
                               data-testid={`ambient-mood-${item.id}`}
                               aria-pressed={selected}
                               onClick={() => handlePickMood(item.id)}
+                              style={
+                                selected
+                                  ? {
+                                      borderColor: item.accentHex,
+                                      backgroundColor: `${item.accentHex}1c`,
+                                    }
+                                  : undefined
+                              }
                               className={`flex items-start gap-2 p-2.5 rounded-xl border text-left transition ${
                                 selected
-                                  ? 'border-[#81b64c] bg-[#81b64c]/15 ring-1 ring-[#81b64c]/30'
+                                  ? 'ring-1 ring-white/15'
                                   : 'border-[#3d3b38] bg-[#21201d] hover:bg-[#302e2b] hover:border-[#4a4742]'
                               }`}
                             >
                               <span
-                                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                                style={
                                   selected
-                                    ? 'bg-[#81b64c] text-white'
-                                    : 'bg-[#302e2b] text-stone-300'
+                                    ? { backgroundColor: item.accentHex, color: '#141210' }
+                                    : undefined
+                                }
+                                className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                                  selected ? '' : 'bg-[#302e2b] text-stone-300'
                                 }`}
                               >
                                 <Icon className="w-3.5 h-3.5" />
@@ -449,7 +632,10 @@ export function AudioMoodDrawer({
                                     {item.name}
                                   </span>
                                   {selected && (
-                                    <Check className="w-3 h-3 text-[#81b64c] shrink-0" />
+                                    <Check
+                                      className="w-3 h-3 shrink-0"
+                                      style={{ color: item.accentHex }}
+                                    />
                                   )}
                                 </div>
                                 <p className="text-[10px] text-stone-400 line-clamp-2 leading-tight mt-0.5">
@@ -467,7 +653,7 @@ export function AudioMoodDrawer({
 
               {/* Footer */}
               <p className="px-0.5 pt-1 text-[10px] text-stone-400 leading-snug">
-                Pure procedural WebAudio foley &amp; nature soundscapes — zero background music, zero audio downloads.
+                Handcrafted tactile board sounds &amp; peaceful nature soundscapes — zero background music.
               </p>
             </div>
           </div>

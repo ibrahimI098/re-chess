@@ -1,6 +1,15 @@
 import { Chess, type Color, type PieceSymbol, type Square } from 'chess.js'
 import { Check, ShieldAlert } from 'lucide-react'
-import { Component, type CSSProperties, type ReactNode, useState } from 'react'
+import {
+  Component,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { getBoardTheme, getVfxConfig } from '../config/cosmetics'
 import { getSurfaceOverlayStyle } from '../config/surfaces'
 import {
@@ -54,6 +63,8 @@ class Board3DErrorBoundary extends Component<
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'] as const
+const DRAG_DEADZONE_PX = 6
+const TOUCH_LIFT_OFFSET_PX = 28
 
 function squareToDisplayRC(
   sq: Square,
@@ -65,6 +76,186 @@ function squareToDisplayRC(
     col: orientation === 'b' ? 7 - fileIdx : fileIdx,
     row: orientation === 'b' ? 7 - rankIdx : rankIdx,
   }
+}
+
+function pointToSquare(
+  clientX: number,
+  clientY: number,
+  rect: DOMRect,
+  orientation: Color
+): Square | null {
+  if (rect.width <= 0 || rect.height <= 0) return null
+  const relX = clientX - rect.left
+  const relY = clientY - rect.top
+  if (relX < 0 || relY < 0 || relX >= rect.width || relY >= rect.height) {
+    return null
+  }
+  const col = Math.min(7, Math.max(0, Math.floor((relX / rect.width) * 8)))
+  const row = Math.min(7, Math.max(0, Math.floor((relY / rect.height) * 8)))
+  const fileIdx = orientation === 'b' ? 7 - col : col
+  const rankIdx = orientation === 'b' ? 7 - row : row
+  return `${FILES[fileIdx]}${RANKS[rankIdx]}` as Square
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function countBoardPieces(chess: Chess): number {
+  let count = 0
+  for (const row of chess.board()) {
+    for (const cell of row) {
+      if (cell) count += 1
+    }
+  }
+  return count
+}
+
+interface ActivePointerDrag {
+  pointerId: number
+  fromSq: Square
+  piece: PieceSymbol
+  color: Color
+  pointerType: string
+  startX: number
+  startY: number
+  squareSize: number
+  isDragging: boolean
+}
+
+interface DraggingPieceVisual {
+  fromSq: Square
+  piece: PieceSymbol
+  color: Color
+  squareSize: number
+}
+
+interface FloatingLockBadge {
+  id: number
+  sq: Square
+  label: string
+  tone: 'lock' | 'flow' | 'architect'
+}
+
+interface TacticalArrow {
+  from: Square
+  to: Square
+  color: string
+}
+
+function renderTacticalArrow(
+  arrow: TacticalArrow,
+  orientation: Color,
+  index: number
+) {
+  const fromRC = squareToDisplayRC(arrow.from, orientation)
+  const toRC = squareToDisplayRC(arrow.to, orientation)
+  const x1 = fromRC.col * 100 + 50
+  const y1 = fromRC.row * 100 + 50
+  const x2 = toRC.col * 100 + 50
+  const y2 = toRC.row * 100 + 50
+  const dc = toRC.col - fromRC.col
+  const dr = toRC.row - fromRC.row
+  const isKnight = Math.abs(dc) * Math.abs(dr) === 2
+
+  const headLength = 28
+  const headHalfWidth = 17
+  const strokeWidth = 13
+
+  if (isKnight) {
+    // Orthogonal L-elbow along the longer leg first, rounded corner, crisp arrowhead
+    const elbowX = Math.abs(dc) === 2 ? x2 : x1
+    const elbowY = Math.abs(dc) === 2 ? y1 : y2
+    const endDx = x2 - elbowX
+    const endDy = y2 - elbowY
+    const endLen = Math.hypot(endDx, endDy) || 1
+    const ux = endDx / endLen
+    const uy = endDy / endLen
+
+    const tipX = x2 - ux * 10
+    const tipY = y2 - uy * 10
+    const shaftEndX = tipX - ux * (headLength - 4)
+    const shaftEndY = tipY - uy * (headLength - 4)
+
+    const startDx = elbowX - x1
+    const startDy = elbowY - y1
+    const startLen = Math.hypot(startDx, startDy) || 1
+    const sux = startDx / startLen
+    const suy = startDy / startLen
+    const startX = x1 + sux * 16
+    const startY = y1 + suy * 16
+    const cornerRadius = 20
+    const preElbowX = elbowX - sux * cornerRadius
+    const preElbowY = elbowY - suy * cornerRadius
+    const postElbowX = elbowX + ux * cornerRadius
+    const postElbowY = elbowY + uy * cornerRadius
+
+    const perpX = -uy
+    const perpY = ux
+    const baseLeftX = tipX - ux * headLength + perpX * headHalfWidth
+    const baseLeftY = tipY - uy * headLength + perpY * headHalfWidth
+    const baseRightX = tipX - ux * headLength - perpX * headHalfWidth
+    const baseRightY = tipY - uy * headLength - perpY * headHalfWidth
+
+    const d = `M ${startX} ${startY} L ${preElbowX} ${preElbowY} Q ${elbowX} ${elbowY} ${postElbowX} ${postElbowY} L ${shaftEndX} ${shaftEndY}`
+
+    return (
+      <g key={`${arrow.from}-${arrow.to}-${index}`} opacity={0.82}>
+        <path
+          d={d}
+          fill="none"
+          stroke={arrow.color}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <polygon
+          points={`${tipX},${tipY} ${baseLeftX},${baseLeftY} ${baseRightX},${baseRightY}`}
+          fill={arrow.color}
+        />
+      </g>
+    )
+  }
+
+  const dx = x2 - x1
+  const dy = y2 - y1
+  const dist = Math.hypot(dx, dy) || 1
+  const ux = dx / dist
+  const uy = dy / dist
+  const startX = x1 + ux * 16
+  const startY = y1 + uy * 16
+  const tipX = x2 - ux * 10
+  const tipY = y2 - uy * 10
+  const shaftEndX = tipX - ux * (headLength - 4)
+  const shaftEndY = tipY - uy * (headLength - 4)
+
+  const perpX = -uy
+  const perpY = ux
+  const baseLeftX = tipX - ux * headLength + perpX * headHalfWidth
+  const baseLeftY = tipY - uy * headLength + perpY * headHalfWidth
+  const baseRightX = tipX - ux * headLength - perpX * headHalfWidth
+  const baseRightY = tipY - uy * headLength - perpY * headHalfWidth
+
+  return (
+    <g key={`${arrow.from}-${arrow.to}-${index}`} opacity={0.82}>
+      <line
+        x1={startX}
+        y1={startY}
+        x2={shaftEndX}
+        y2={shaftEndY}
+        stroke={arrow.color}
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+      />
+      <polygon
+        points={`${tipX},${tipY} ${baseLeftX},${baseLeftY} ${baseRightX},${baseRightY}`}
+        fill={arrow.color}
+      />
+    </g>
+  )
 }
 
 export interface ChessBoardViewProps {
@@ -86,6 +277,7 @@ export interface ChessBoardViewProps {
   hintSquares?: { from: Square; to: Square } | null
   lastMove?: { from: Square; to: Square } | null
   highlightSpecsOnly?: boolean
+  flowStreak?: number
   onSelectPiece?: (piece: PieceSymbol | null, square: Square | null) => void
   onAttemptMove?: (from: Square, to: Square, promotion?: PieceSymbol) => void
   onNudge?: (message: string) => void
@@ -111,6 +303,7 @@ export function ChessBoardView(props: ChessBoardViewProps) {
     hintSquares = null,
     lastMove = null,
     highlightSpecsOnly = false,
+    flowStreak,
     onSelectPiece,
     onAttemptMove,
     onNudge,
@@ -129,6 +322,8 @@ export function ChessBoardView(props: ChessBoardViewProps) {
     legalTargets,
     pendingPromotion,
     handleSquareClick,
+    selectSquareDirect,
+    commitMoveDirect,
     finishPromotion,
     clearSelection,
   } = interaction
@@ -137,6 +332,277 @@ export function ChessBoardView(props: ChessBoardViewProps) {
     from: Square
     to: Square
   } | null>(null)
+
+  const fen = chess.fen()
+  const vfx = getVfxConfig(vfxId)
+
+  // Drag-and-drop refs & discrete visual state (zero per-frame React re-renders)
+  const gridRef = useRef<HTMLDivElement | null>(null)
+  const dragGhostRef = useRef<HTMLDivElement | null>(null)
+  const dragRef = useRef<ActivePointerDrag | null>(null)
+  const dragPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
+  const suppressNextClickRef = useRef(false)
+  const selectedOnPointerDownRef = useRef(false)
+  const lastDragDropMoveRef = useRef<{ from: Square; to: Square } | null>(null)
+  const [draggingPiece, setDraggingPiece] = useState<DraggingPieceVisual | null>(null)
+  const [dragHoverSq, setDragHoverSq] = useState<Square | null>(null)
+
+  // Right-click tactical annotations
+  const rightDragRef = useRef<{ fromSq: Square; color: string } | null>(null)
+  const [tacticalSquares, setTacticalSquares] = useState<Map<Square, string>>(() => new Map())
+  const [tacticalArrows, setTacticalArrows] = useState<TacticalArrow[]>([])
+
+  // Square landing ripple state
+  const prevMoveSigRef = useRef<string>(
+    lastMove ? `${fen}|${lastMove.from}|${lastMove.to}` : ''
+  )
+  const prevPieceCountRef = useRef<number>(countBoardPieces(chess))
+  const rippleCounterRef = useRef<number>(0)
+  const [landingRipple, setLandingRipple] = useState<{
+    sq: Square
+    key: number
+    color: string
+  } | null>(null)
+
+  // Floating lock-in & flow streak micro-popups
+  const prevMatchedRef = useRef<Set<Square>>(new Set(matchedSquares))
+  const prevBadgeFenRef = useRef<string>(fen)
+  const internalStreakRef = useRef<number>(0)
+  const badgeCounterRef = useRef<number>(0)
+  const [lockBadges, setLockBadges] = useState<FloatingLockBadge[]>([])
+  const badgeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
+
+  const clearAnnotations = useCallback(() => {
+    setTacticalSquares((prev) => (prev.size === 0 ? prev : new Map()))
+    setTacticalArrows((prev) => (prev.length === 0 ? prev : []))
+  }, [])
+
+  // Clear tactical annotations & active drag whenever FEN changes
+  useEffect(() => {
+    clearAnnotations()
+    dragRef.current = null
+    setDraggingPiece(null)
+    setDragHoverSq(null)
+  }, [fen, clearAnnotations])
+
+  // Cleanup badge timers on unmount
+  useEffect(() => {
+    const timers = badgeTimersRef.current
+    return () => {
+      for (const t of timers) {
+        clearTimeout(t)
+      }
+      timers.clear()
+    }
+  }, [])
+
+  // Landing ripple when lastMove advances
+  const lastMoveFrom = lastMove?.from ?? null
+  const lastMoveTo = lastMove?.to ?? null
+  const matchedSquaresKey = matchedSquares.join(',')
+
+  useEffect(() => {
+    const currentPieceCount = countBoardPieces(chess)
+    const moveSig =
+      lastMoveFrom && lastMoveTo ? `${fen}|${lastMoveFrom}|${lastMoveTo}` : ''
+
+    let clearTimer: ReturnType<typeof setTimeout> | null = null
+
+    if (
+      moveSig &&
+      moveSig !== prevMoveSigRef.current &&
+      lastMoveTo &&
+      !prefersReducedMotion()
+    ) {
+      const isMatch = matchedSquares.includes(lastMoveTo)
+      const isCapture = currentPieceCount < prevPieceCountRef.current
+      const color = isMatch
+        ? vfx.hex
+        : isCapture
+          ? '#f43f5e'
+          : 'rgba(255, 255, 255, 0.55)'
+      rippleCounterRef.current += 1
+      setLandingRipple({ sq: lastMoveTo, key: rippleCounterRef.current, color })
+      clearTimer = setTimeout(() => {
+        setLandingRipple(null)
+      }, 420)
+    }
+
+    prevMoveSigRef.current = moveSig
+    prevPieceCountRef.current = currentPieceCount
+
+    return () => {
+      if (clearTimer) clearTimeout(clearTimer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fen, lastMoveFrom, lastMoveTo, matchedSquaresKey, vfx.hex])
+
+  // Floating lock-in & flow streak micro-popups when matchedSquares gains new squares
+  useEffect(() => {
+    const currentSet = new Set<Square>(matchedSquares)
+    const newlyLocked: Square[] = []
+    for (const sq of matchedSquares) {
+      if (!prevMatchedRef.current.has(sq)) {
+        newlyLocked.push(sq)
+      }
+    }
+
+    if (newlyLocked.length > 0) {
+      internalStreakRef.current += 1
+      const effectiveStreak =
+        flowStreak !== undefined ? flowStreak : internalStreakRef.current
+
+      if (!prefersReducedMotion()) {
+        const tone: FloatingLockBadge['tone'] =
+          effectiveStreak >= 3 ? 'architect' : effectiveStreak === 2 ? 'flow' : 'lock'
+        const label =
+          effectiveStreak >= 3
+            ? `${effectiveStreak}× ARCHITECT!`
+            : effectiveStreak === 2
+              ? '2× FLOW!'
+              : '+LOCK'
+
+        const created: FloatingLockBadge[] = newlyLocked.slice(0, 2).map((sq) => {
+          badgeCounterRef.current += 1
+          return {
+            id: badgeCounterRef.current,
+            sq,
+            label,
+            tone,
+          }
+        })
+        const createdIds = new Set(created.map((b) => b.id))
+        setLockBadges((prev) => [...prev, ...created])
+
+        const timer = setTimeout(() => {
+          badgeTimersRef.current.delete(timer)
+          setLockBadges((prev) => prev.filter((b) => !createdIds.has(b.id)))
+        }, 900)
+        badgeTimersRef.current.add(timer)
+      }
+    } else if (fen !== prevBadgeFenRef.current) {
+      if (
+        matchedSquares.length === 0 ||
+        matchedSquares.length <= prevMatchedRef.current.size
+      ) {
+        internalStreakRef.current = 0
+      }
+    }
+
+    prevMatchedRef.current = currentSet
+    prevBadgeFenRef.current = fen
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matchedSquaresKey, fen, flowStreak])
+
+  // Global pointer tracking while dragging a piece
+  useEffect(() => {
+    const updateGhostPosition = (
+      clientX: number,
+      clientY: number,
+      pointerType: string,
+      squareSize: number,
+      rect: DOMRect
+    ) => {
+      const liftY = pointerType === 'touch' ? TOUCH_LIFT_OFFSET_PX : 0
+      const x = clientX - rect.left - squareSize / 2
+      const y = clientY - rect.top - squareSize / 2 - liftY
+      dragPosRef.current = { x, y }
+      if (dragGhostRef.current) {
+        dragGhostRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.14)`
+      }
+    }
+
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      const active = dragRef.current
+      if (!active || e.pointerId !== active.pointerId) return
+      const gridEl = gridRef.current
+      if (!gridEl) return
+      const rect = gridEl.getBoundingClientRect()
+      if (rect.width <= 0) return
+
+      const dist = Math.hypot(e.clientX - active.startX, e.clientY - active.startY)
+      if (!active.isDragging) {
+        if (dist < DRAG_DEADZONE_PX) return
+        active.isDragging = true
+        active.squareSize = rect.width / 8
+        updateGhostPosition(
+          e.clientX,
+          e.clientY,
+          active.pointerType,
+          active.squareSize,
+          rect
+        )
+        setDraggingPiece({
+          fromSq: active.fromSq,
+          piece: active.piece,
+          color: active.color,
+          squareSize: active.squareSize,
+        })
+      } else {
+        updateGhostPosition(
+          e.clientX,
+          e.clientY,
+          active.pointerType,
+          active.squareSize,
+          rect
+        )
+      }
+
+      const effectiveY =
+        e.clientY - (active.pointerType === 'touch' ? TOUCH_LIFT_OFFSET_PX : 0)
+      const hoverSq = pointToSquare(e.clientX, effectiveY, rect, orientation)
+      setDragHoverSq((prev) => (prev === hoverSq ? prev : hoverSq))
+    }
+
+    const finishDrag = (e: PointerEvent, cancelled: boolean) => {
+      const active = dragRef.current
+      if (!active || e.pointerId !== active.pointerId) return
+      dragRef.current = null
+
+      if (active.isDragging) {
+        suppressNextClickRef.current = true
+        selectedOnPointerDownRef.current = false
+        setDraggingPiece(null)
+        setDragHoverSq(null)
+
+        if (!cancelled && gridRef.current) {
+          const rect = gridRef.current.getBoundingClientRect()
+          const effectiveY =
+            e.clientY - (active.pointerType === 'touch' ? TOUCH_LIFT_OFFSET_PX : 0)
+          const dropSq = pointToSquare(e.clientX, effectiveY, rect, orientation)
+          if (dropSq && dropSq !== active.fromSq) {
+            lastDragDropMoveRef.current = { from: active.fromSq, to: dropSq }
+            const committed = commitMoveDirect(active.fromSq, dropSq)
+            if (!committed) {
+              lastDragDropMoveRef.current = null
+            }
+          }
+        }
+
+        // Clear click suppression on next tick in case pointerup occurred off-button
+        setTimeout(() => {
+          suppressNextClickRef.current = false
+        }, 0)
+      } else {
+        // Not a drag — allow normal click flow, but clean up any stale flag next tick
+        setTimeout(() => {
+          selectedOnPointerDownRef.current = false
+        }, 0)
+      }
+    }
+
+    const handleWindowPointerUp = (e: PointerEvent) => finishDrag(e, false)
+    const handleWindowPointerCancel = (e: PointerEvent) => finishDrag(e, true)
+
+    window.addEventListener('pointermove', handleWindowPointerMove)
+    window.addEventListener('pointerup', handleWindowPointerUp)
+    window.addEventListener('pointercancel', handleWindowPointerCancel)
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove)
+      window.removeEventListener('pointerup', handleWindowPointerUp)
+      window.removeEventListener('pointercancel', handleWindowPointerCancel)
+    }
+  }, [orientation, commitMoveDirect])
 
   const handleCancelPromotion = () => {
     setDismissedPromotion(pendingPromotion)
@@ -174,9 +640,7 @@ export function ChessBoardView(props: ChessBoardViewProps) {
   const resolvedWhiteSkin = whiteSkinId ?? skinId
   const resolvedBlackSkin = blackSkinId ?? skinId
   const theme = getBoardTheme(boardThemeId)
-  const vfx = getVfxConfig(vfxId)
   const surfaceStyle = getSurfaceOverlayStyle(theme.surface)
-  const fen = chess.fen()
   const turn: Color = chess.turn()
   const inCheck = chess.inCheck()
 
@@ -188,6 +652,12 @@ export function ChessBoardView(props: ChessBoardViewProps) {
 
   const displayRanks = orientation === 'b' ? [...RANKS].reverse() : RANKS
   const displayFiles = orientation === 'b' ? [...FILES].reverse() : FILES
+  const isLastMoveFromDrag = Boolean(
+    lastMove &&
+      lastDragDropMoveRef.current &&
+      lastDragDropMoveRef.current.from === lastMove.from &&
+      lastDragDropMoveRef.current.to === lastMove.to
+  )
   const slideDelta =
     lastMove && !pendingPromotion
       ? (() => {
@@ -201,6 +671,119 @@ export function ChessBoardView(props: ChessBoardViewProps) {
         })()
       : null
 
+  const handleSquarePointerDown = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+    sq: Square
+  ) => {
+    if (!interactive) return
+
+    // Right-click tactical annotation start
+    if (e.button === 2) {
+      const color = e.shiftKey
+        ? '#ef4444'
+        : e.altKey
+          ? '#38bdf8'
+          : e.ctrlKey || e.metaKey
+            ? '#84cc16'
+            : '#f59e0b'
+      rightDragRef.current = { fromSq: sq, color }
+      return
+    }
+
+    if (e.button !== 0) return
+
+    // Left-click clears any tactical highlights/arrows
+    clearAnnotations()
+
+    if (activePendingPromotion) return
+
+    const pieceOnSq = chess.get(sq)
+    if (!pieceOnSq || pieceOnSq.color !== turn) {
+      selectedOnPointerDownRef.current = false
+      return
+    }
+
+    const wasAlreadySelected = selectedSquare === sq
+    if (!wasAlreadySelected) {
+      const hasMoves = selectSquareDirect(sq)
+      selectedOnPointerDownRef.current = true
+      if (!hasMoves) return
+    } else {
+      selectedOnPointerDownRef.current = false
+    }
+
+    const gridRect = gridRef.current?.getBoundingClientRect()
+    const squareSize = gridRect && gridRect.width > 0 ? gridRect.width / 8 : 52
+
+    dragRef.current = {
+      pointerId: e.pointerId,
+      fromSq: sq,
+      piece: pieceOnSq.type,
+      color: pieceOnSq.color,
+      pointerType: e.pointerType || 'mouse',
+      startX: e.clientX,
+      startY: e.clientY,
+      squareSize,
+      isDragging: false,
+    }
+  }
+
+  const handleSquarePointerUp = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+    sq: Square
+  ) => {
+    if (!interactive || e.button !== 2 || !rightDragRef.current) return
+    const { fromSq, color } = rightDragRef.current
+    rightDragRef.current = null
+
+    const gridRect = gridRef.current?.getBoundingClientRect()
+    const endSq =
+      gridRect && gridRect.width > 0
+        ? pointToSquare(e.clientX, e.clientY, gridRect, orientation) ?? sq
+        : sq
+
+    if (endSq === fromSq) {
+      setTacticalSquares((prev) => {
+        const next = new Map(prev)
+        if (next.get(fromSq) === color) {
+          next.delete(fromSq)
+        } else {
+          next.set(fromSq, color)
+        }
+        return next
+      })
+    } else {
+      setTacticalArrows((prev) => {
+        const existingIdx = prev.findIndex(
+          (a) => a.from === fromSq && a.to === endSq
+        )
+        if (existingIdx >= 0) {
+          if (prev[existingIdx].color === color) {
+            return prev.filter((_, idx) => idx !== existingIdx)
+          }
+          const copy = [...prev]
+          copy[existingIdx] = { from: fromSq, to: endSq, color }
+          return copy
+        }
+        return [...prev, { from: fromSq, to: endSq, color }]
+      })
+    }
+  }
+
+  const handleSquareButtonClick = (sq: Square) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false
+      return
+    }
+    if (selectedOnPointerDownRef.current) {
+      selectedOnPointerDownRef.current = false
+      return
+    }
+    clearAnnotations()
+    lastDragDropMoveRef.current = null
+    handleSquareClick(sq)
+  }
+
   return (
     <div
       data-board-view="2d"
@@ -213,232 +796,364 @@ export function ChessBoardView(props: ChessBoardViewProps) {
       <div
         className={`relative rounded-2xl p-1.5 sm:p-3 border-2 ${theme.frameBg} ${theme.frameBorder} ring-1 ring-white/10 shadow-[0_22px_55px_rgba(0,0,0,0.62)] transition-colors duration-200`}
       >
-        <div className="grid grid-cols-8 grid-rows-8 aspect-square w-full overflow-hidden rounded-lg ring-1 ring-black/40">
-          {displayRanks.map((rank, rIdx) =>
-            displayFiles.map((file, fIdx) => {
-              const sq = `${file}${rank}` as Square
-              const trueFileIdx = FILES.indexOf(file)
-              const isLight = (trueFileIdx + Number(rank)) % 2 === 0
-              const piece = chess.get(sq)
-              const isSelected = selectedSquare === sq
-              const legalMove = legalTargets.get(sq)
-              const isCaptureTarget = Boolean(legalMove && (legalMove.captured || piece))
-              const isHintFrom = hintSquares?.from === sq
-              const isHintTo = hintSquares?.to === sq
-              const isLastMove = lastMove?.from === sq || lastMove?.to === sq
-              const isKingChecked = inCheck && piece?.type === 'k' && piece.color === turn
+        <div
+          className="relative aspect-square w-full"
+          onContextMenu={(e) => {
+            if (interactive) e.preventDefault()
+          }}
+        >
+          <div
+            ref={gridRef}
+            className="grid grid-cols-8 grid-rows-8 w-full h-full overflow-hidden rounded-lg ring-1 ring-black/40"
+          >
+            {displayRanks.map((rank, rIdx) =>
+              displayFiles.map((file, fIdx) => {
+                const sq = `${file}${rank}` as Square
+                const trueFileIdx = FILES.indexOf(file)
+                const isLight = (trueFileIdx + Number(rank)) % 2 === 0
+                const piece = chess.get(sq)
+                const isSelected = selectedSquare === sq
+                const legalMove = legalTargets.get(sq)
+                const isCaptureTarget = Boolean(legalMove && (legalMove.captured || piece))
+                const isHintFrom = hintSquares?.from === sq
+                const isHintTo = hintSquares?.to === sq
+                const isLastMove = lastMove?.from === sq || lastMove?.to === sq
+                const isKingChecked = inCheck && piece?.type === 'k' && piece.color === turn
+                const isOwnInteractivePiece = Boolean(
+                  interactive && piece && piece.color === turn
+                )
+                const isDragOrigin = draggingPiece?.fromSq === sq
+                const isDragLegalHover = Boolean(
+                  draggingPiece && dragHoverSq === sq && legalMove
+                )
+                const tacticalHighlightColor = tacticalSquares.get(sq)
 
-              const spec = specMap.get(sq)
-              const isMatched = matchedSet.has(sq)
-              const showSpecHere = Boolean(spec) && (showGhostOverlay || highlightSpecsOnly)
-              const baseSquareHex = isLight ? theme.lightSquare : theme.darkSquare
-              const preferredCoordHex = isLight ? theme.darkSquare : theme.lightSquare
-              const activeCoordOverlay = isSelected
-                ? 'selected'
-                : isKingChecked
-                  ? 'check'
-                  : isHintFrom
-                    ? 'hintFrom'
-                    : isHintTo
-                      ? 'hintTo'
-                      : isLastMove
-                        ? 'lastMove'
-                        : null
-              const coordStyle = getReadableCoordStyle(
-                baseSquareHex,
-                preferredCoordHex,
-                activeCoordOverlay
-              )
+                const spec = specMap.get(sq)
+                const isMatched = matchedSet.has(sq)
+                const showSpecHere = Boolean(spec) && (showGhostOverlay || highlightSpecsOnly)
+                const baseSquareHex = isLight ? theme.lightSquare : theme.darkSquare
+                const preferredCoordHex = isLight ? theme.darkSquare : theme.lightSquare
+                const activeCoordOverlay = isSelected
+                  ? 'selected'
+                  : isKingChecked
+                    ? 'check'
+                    : isHintFrom
+                      ? 'hintFrom'
+                      : isHintTo
+                        ? 'hintTo'
+                        : isLastMove
+                          ? 'lastMove'
+                          : null
+                const coordStyle = getReadableCoordStyle(
+                  baseSquareHex,
+                  preferredCoordHex,
+                  activeCoordOverlay
+                )
 
-              return (
-                <button
-                  key={sq}
-                  type="button"
-                  data-square={sq}
-                  aria-label={`Square ${sq}${piece ? ` ${piece.color === 'w' ? 'White' : 'Black'} ${piece.type}` : ''}`}
-                  onClick={() => handleSquareClick(sq)}
-                  style={{
-                    backgroundColor: baseSquareHex,
-                  }}
-                  className={`relative w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-all touch-manipulation focus:outline-none focus-visible:ring-2 focus-visible:ring-[#81b64c] focus-visible:ring-inset ${
-                    interactive ? 'cursor-pointer hover:brightness-105' : 'cursor-default'
-                  }`}
-                >
-                  {/* Board surface micro-texture overlay */}
-                  {surfaceStyle && (
-                    <span
-                      style={surfaceStyle}
-                      className="absolute inset-0 pointer-events-none"
-                    />
-                  )}
+                return (
+                  <button
+                    key={sq}
+                    type="button"
+                    data-square={sq}
+                    aria-label={`Square ${sq}${piece ? ` ${piece.color === 'w' ? 'White' : 'Black'} ${piece.type}` : ''}`}
+                    onPointerDown={(e) => handleSquarePointerDown(e, sq)}
+                    onPointerUp={(e) => handleSquarePointerUp(e, sq)}
+                    onClick={() => handleSquareButtonClick(sq)}
+                    style={{
+                      backgroundColor: baseSquareHex,
+                    }}
+                    className={`relative w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#81b64c] focus-visible:ring-inset ${
+                      isOwnInteractivePiece ? 'touch-none' : 'touch-manipulation'
+                    } ${
+                      interactive
+                        ? isOwnInteractivePiece
+                          ? 'cursor-grab active:cursor-grabbing hover:brightness-105'
+                          : 'cursor-pointer hover:brightness-105'
+                        : 'cursor-default'
+                    }`}
+                  >
+                    {/* Board surface micro-texture overlay */}
+                    {surfaceStyle && (
+                      <span
+                        style={surfaceStyle}
+                        className="absolute inset-0 pointer-events-none"
+                      />
+                    )}
 
-                  {/* High-contrast framed last move highlight */}
-                  {isLastMove && !isSelected && (
-                    <span className="absolute inset-0 bg-[#facc15]/42 ring-2 ring-inset ring-[#ca8a04]/85 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.45)] pointer-events-none" />
-                  )}
+                    {/* High-contrast framed last move highlight */}
+                    {isLastMove && !isSelected && (
+                      <span className="absolute inset-0 bg-[#facc15]/42 ring-2 ring-inset ring-[#ca8a04]/85 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.45)] pointer-events-none" />
+                    )}
 
-                  {/* High-contrast framed selected square highlight */}
-                  {isSelected && (
-                    <span className="absolute inset-0 bg-[#facc15]/56 ring-3 ring-inset ring-[#84cc16] shadow-[inset_0_0_0_4.5px_rgba(9,9,11,0.62)] pointer-events-none" />
-                  )}
+                    {/* High-contrast framed selected square highlight */}
+                    {isSelected && (
+                      <span className="absolute inset-0 bg-[#facc15]/56 ring-3 ring-inset ring-[#84cc16] shadow-[inset_0_0_0_4.5px_rgba(9,9,11,0.62)] pointer-events-none" />
+                    )}
 
-                  {/* High-contrast Hint / Mentor Ping highlights (visible on green, gold, blue & black boards) */}
-                  {isHintFrom && (
-                    <>
-                      <span className="absolute inset-0 ring-3 ring-inset ring-amber-300 bg-amber-400/38 shadow-[inset_0_0_0_5px_rgba(9,9,11,0.78)] animate-pulse pointer-events-none" />
-                      <span className="absolute bottom-0.5 left-0.5 z-30 text-[7px] font-black uppercase tracking-tight px-1 py-px rounded bg-amber-300 text-slate-950 border border-slate-950 shadow pointer-events-none leading-none">
-                        FROM
-                      </span>
-                    </>
-                  )}
-                  {isHintTo && (
-                    <>
-                      <span className="absolute inset-0 ring-3 ring-inset ring-lime-300 bg-cyan-400/36 shadow-[inset_0_0_0_5px_rgba(9,9,11,0.78)] animate-pulse pointer-events-none" />
-                      <span className="absolute bottom-0.5 left-0.5 z-30 text-[7px] font-black uppercase tracking-tight px-1 py-px rounded bg-lime-300 text-slate-950 border border-slate-950 shadow pointer-events-none leading-none">
-                        TO
-                      </span>
-                    </>
-                  )}
+                    {/* Right-click tactical square highlight circle/tint */}
+                    {tacticalHighlightColor && (
+                      <span
+                        data-tactical-highlight={sq}
+                        style={{
+                          borderColor: tacticalHighlightColor,
+                          backgroundColor: `${tacticalHighlightColor}2e`,
+                        }}
+                        className="absolute inset-0.5 rounded-full border-[3.5px] pointer-events-none z-[12]"
+                      />
+                    )}
 
-                  {/* King in check indicator */}
-                  {isKingChecked && (
-                    <span className="absolute inset-0 bg-rose-600/58 ring-2 ring-inset ring-rose-200 shadow-[inset_0_0_0_3.5px_rgba(9,9,11,0.65)] animate-pulse pointer-events-none" />
-                  )}
+                    {/* Drag-and-drop magnetic destination hover ring */}
+                    {isDragLegalHover && (
+                      <span
+                        data-drag-hover={sq}
+                        className={`absolute inset-0 pointer-events-none z-[25] ${
+                          isCaptureTarget
+                            ? 'ring-4 ring-inset ring-rose-300/95 bg-rose-500/20'
+                            : 'ring-4 ring-inset ring-white/90 bg-white/15'
+                        }`}
+                      />
+                    )}
 
-                  {/* Matched square VFX pulse */}
-                  {showSpecHere && isMatched && (
-                    <span
-                      className={`absolute inset-0.5 rounded-sm ring-2 outline outline-1 outline-black/75 ${vfx.ringClass} animate-lock-pulse pointer-events-none z-10`}
-                    />
-                  )}
+                    {/* Square landing ripple */}
+                    {landingRipple && landingRipple.sq === sq && (
+                      <span
+                        key={landingRipple.key}
+                        data-landing-ripple={sq}
+                        style={{ borderColor: landingRipple.color }}
+                        className="absolute inset-1 rounded-full border-2 animate-rc-ripple pointer-events-none z-[15]"
+                      />
+                    )}
 
-                  {/* Unmatched Lit-Cells or Ghost Blueprint overlay */}
-                  {showSpecHere && !isMatched && (
-                    <>
-                      {targetMode === 'lit-cells' || !spec?.piece ? (
-                        <span
-                          className={`absolute inset-1 rounded-md border-2 border-dashed shadow-[0_0_0_1.5px_rgba(9,9,11,0.78),inset_0_0_0_1.5px_rgba(9,9,11,0.5)] pointer-events-none z-10 flex items-end justify-end p-0.5 ${
-                            spec?.color === 'w'
-                              ? 'border-sky-300 bg-sky-400/24'
-                              : 'border-pink-300 bg-fuchsia-400/24'
-                          }`}
-                        >
+                    {/* High-contrast Hint / Mentor Ping highlights (visible on green, gold, blue & black boards) */}
+                    {isHintFrom && (
+                      <>
+                        <span className="absolute inset-0 ring-3 ring-inset ring-amber-300 bg-amber-400/38 shadow-[inset_0_0_0_5px_rgba(9,9,11,0.78)] animate-pulse pointer-events-none" />
+                        <span className="absolute bottom-0.5 left-0.5 z-30 text-[7px] font-black uppercase tracking-tight px-1 py-px rounded bg-amber-300 text-slate-950 border border-slate-950 shadow pointer-events-none leading-none">
+                          FROM
+                        </span>
+                      </>
+                    )}
+                    {isHintTo && (
+                      <>
+                        <span className="absolute inset-0 ring-3 ring-inset ring-lime-300 bg-cyan-400/36 shadow-[inset_0_0_0_5px_rgba(9,9,11,0.78)] animate-pulse pointer-events-none" />
+                        <span className="absolute bottom-0.5 left-0.5 z-30 text-[7px] font-black uppercase tracking-tight px-1 py-px rounded bg-lime-300 text-slate-950 border border-slate-950 shadow pointer-events-none leading-none">
+                          TO
+                        </span>
+                      </>
+                    )}
+
+                    {/* King in check indicator */}
+                    {isKingChecked && (
+                      <span className="absolute inset-0 bg-rose-600/58 ring-2 ring-inset ring-rose-200 shadow-[inset_0_0_0_3.5px_rgba(9,9,11,0.65)] animate-pulse pointer-events-none" />
+                    )}
+
+                    {/* Matched square VFX pulse */}
+                    {showSpecHere && isMatched && (
+                      <span
+                        className={`absolute inset-0.5 rounded-sm ring-2 outline outline-1 outline-black/75 ${vfx.ringClass} animate-lock-pulse pointer-events-none z-10`}
+                      />
+                    )}
+
+                    {/* Unmatched Lit-Cells or Ghost Blueprint overlay */}
+                    {showSpecHere && !isMatched && (
+                      <>
+                        {targetMode === 'lit-cells' || !spec?.piece ? (
                           <span
-                            className={`text-[8px] font-black px-1 rounded leading-tight border border-slate-950 shadow ${
+                            className={`absolute inset-1 rounded-md border-2 border-dashed shadow-[0_0_0_1.5px_rgba(9,9,11,0.78),inset_0_0_0_1.5px_rgba(9,9,11,0.5)] pointer-events-none z-10 flex items-end justify-end p-0.5 ${
                               spec?.color === 'w'
-                                ? 'bg-sky-300 text-slate-950'
-                                : 'bg-pink-300 text-slate-950'
+                                ? 'border-sky-300 bg-sky-400/24'
+                                : 'border-pink-300 bg-fuchsia-400/24'
                             }`}
                           >
-                            {spec?.color === 'w' ? 'W' : 'B'}
+                            <span
+                              className={`text-[8px] font-black px-1 rounded leading-tight border border-slate-950 shadow ${
+                                spec?.color === 'w'
+                                  ? 'bg-sky-300 text-slate-950'
+                                  : 'bg-pink-300 text-slate-950'
+                              }`}
+                            >
+                              {spec?.color === 'w' ? 'W' : 'B'}
+                            </span>
                           </span>
-                        </span>
-                      ) : (
-                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10 animate-ghost-float">
+                        ) : (
+                          <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10 animate-ghost-float">
+                            <ChessPieceSvg
+                              piece={spec.piece}
+                              color={spec.color}
+                              skinId={spec.color === 'w' ? resolvedWhiteSkin : resolvedBlackSkin}
+                              ghost={true}
+                              className="w-4/5 h-4/5"
+                            />
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {/* Real Piece */}
+                    {piece && (() => {
+                      const isSlidePiece = slideDelta?.to === sq
+                      const useSettleAnim = isSlidePiece && isLastMoveFromDrag
+                      const useSlideAnim = isSlidePiece && !isLastMoveFromDrag
+                      const slideStyle = useSlideAnim
+                        ? ({
+                            '--rc-dx': slideDelta.dx,
+                            '--rc-dy': slideDelta.dy,
+                          } as CSSProperties)
+                        : undefined
+                      return (
+                        <div
+                          key={`${fen}-${sq}`}
+                          style={slideStyle}
+                          className={`relative z-20 flex items-center justify-center w-full h-full transition-transform duration-200 ${
+                            useSettleAnim
+                              ? 'animate-rc-settle'
+                              : useSlideAnim
+                                ? 'animate-rc-slide'
+                                : ''
+                          } ${
+                            isDragOrigin
+                              ? 'opacity-25 scale-90'
+                              : isSelected
+                                ? 'scale-[1.08] drop-shadow-[0_6px_8px_rgba(0,0,0,0.45)]'
+                                : ''
+                          }`}
+                        >
                           <ChessPieceSvg
-                            piece={spec.piece}
-                            color={spec.color}
-                            skinId={spec.color === 'w' ? resolvedWhiteSkin : resolvedBlackSkin}
-                            ghost={true}
-                            className="w-4/5 h-4/5"
+                            piece={piece.type}
+                            color={piece.color}
+                            skinId={piece.color === 'w' ? resolvedWhiteSkin : resolvedBlackSkin}
                           />
                         </div>
-                      )}
-                    </>
-                  )}
+                      )
+                    })()}
 
-                  {/* Real Piece */}
-                  {piece && (() => {
-                    const isSlidePiece = slideDelta?.to === sq
-                    const slideStyle = isSlidePiece
-                      ? ({
-                          '--rc-dx': slideDelta.dx,
-                          '--rc-dy': slideDelta.dy,
-                        } as CSSProperties)
-                      : undefined
-                    return (
-                      <div
-                        key={`${fen}-${sq}`}
-                        style={slideStyle}
-                        className={`relative z-20 flex items-center justify-center w-full h-full transition-transform duration-200 ${
-                          isSlidePiece ? 'animate-rc-slide' : ''
-                        } ${
-                          isSelected
-                            ? 'scale-[1.08] drop-shadow-[0_6px_8px_rgba(0,0,0,0.45)]'
-                            : ''
-                        }`}
-                      >
-                        <ChessPieceSvg
-                          piece={piece.type}
-                          color={piece.color}
-                          skinId={piece.color === 'w' ? resolvedWhiteSkin : resolvedBlackSkin}
-                        />
-                      </div>
-                    )
-                  })()}
-
-                  {/* Matched checkmark badge */}
-                  {showSpecHere && isMatched && (
-                    <span
-                      className={`absolute top-0.5 right-0.5 z-30 w-3.5 h-3.5 rounded-full flex items-center justify-center border border-black/65 ring-1 ring-white/85 shadow ${vfx.badgeClass}`}
-                    >
-                      <Check className="w-2.5 h-2.5 stroke-[3]" />
-                    </span>
-                  )}
-
-                  {/* King Check miniature icon */}
-                  {isKingChecked && (
-                    <span className="absolute top-0.5 left-0.5 z-30 bg-rose-600 text-white border border-white/80 rounded-full p-0.5 shadow">
-                      <ShieldAlert className="w-2.5 h-2.5" />
-                    </span>
-                  )}
-
-                  {/* Universal High-Contrast Dual-Ring Legal Move Dots & Capture Reticles */}
-                  {legalMove && !isCaptureTarget && (
-                    <span
-                      data-legal-move="move"
-                      style={{
-                        backgroundColor: MOVE_INDICATOR_PALETTE.moveCoreHex,
-                        borderColor: MOVE_INDICATOR_PALETTE.moveRingHex,
-                        boxShadow: `0 0 0 2px ${MOVE_INDICATOR_PALETTE.moveOuterHex}, 0 2px 6px rgba(0,0,0,0.62)`,
-                      }}
-                      className="absolute z-30 w-[29%] h-[29%] rounded-full border-2 pointer-events-none"
-                    />
-                  )}
-                  {legalMove && isCaptureTarget && (
-                    <>
-                      <span className="absolute inset-0 bg-rose-500/20 pointer-events-none z-10" />
+                    {/* Matched checkmark badge */}
+                    {showSpecHere && isMatched && (
                       <span
-                        data-legal-move="capture"
-                        style={{
-                          borderColor: MOVE_INDICATOR_PALETTE.captureCoreHex,
-                          boxShadow: `0 0 0 2px ${MOVE_INDICATOR_PALETTE.captureOuterHex}, inset 0 0 0 2px ${MOVE_INDICATOR_PALETTE.captureRingHex}, 0 2px 8px rgba(0,0,0,0.65)`,
-                        }}
-                        className="absolute inset-[5%] z-30 rounded-full border-[3.5px] pointer-events-none"
-                      />
-                    </>
-                  )}
+                        className={`absolute top-0.5 right-0.5 z-30 w-3.5 h-3.5 rounded-full flex items-center justify-center border border-black/65 ring-1 ring-white/85 shadow ${vfx.badgeClass}`}
+                      >
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                    )}
 
-                  {/* Adaptive High-Contrast Coordinates */}
-                  {fIdx === 0 && (
-                    <span
-                      style={coordStyle}
-                      className="absolute top-0.5 left-1 z-30 text-[11px] font-extrabold leading-none pointer-events-none"
-                    >
-                      {rank}
-                    </span>
-                  )}
-                  {rIdx === 7 && (
-                    <span
-                      style={coordStyle}
-                      className="absolute bottom-0.5 right-1 z-30 text-[11px] font-extrabold leading-none pointer-events-none"
-                    >
-                      {file}
-                    </span>
-                  )}
-                </button>
-              )
-            })
+                    {/* King Check miniature icon */}
+                    {isKingChecked && (
+                      <span className="absolute top-0.5 left-0.5 z-30 bg-rose-600 text-white border border-white/80 rounded-full p-0.5 shadow">
+                        <ShieldAlert className="w-2.5 h-2.5" />
+                      </span>
+                    )}
+
+                    {/* Universal High-Contrast Dual-Ring Legal Move Dots & Capture Reticles */}
+                    {legalMove && !isCaptureTarget && (
+                      <span
+                        data-legal-move="move"
+                        style={{
+                          backgroundColor: MOVE_INDICATOR_PALETTE.moveCoreHex,
+                          borderColor: MOVE_INDICATOR_PALETTE.moveRingHex,
+                          boxShadow: `0 0 0 2px ${MOVE_INDICATOR_PALETTE.moveOuterHex}, 0 2px 6px rgba(0,0,0,0.62)`,
+                        }}
+                        className="absolute z-30 w-[29%] h-[29%] rounded-full border-2 pointer-events-none"
+                      />
+                    )}
+                    {legalMove && isCaptureTarget && (
+                      <>
+                        <span className="absolute inset-0 bg-rose-500/20 pointer-events-none z-10" />
+                        <span
+                          data-legal-move="capture"
+                          style={{
+                            borderColor: MOVE_INDICATOR_PALETTE.captureCoreHex,
+                            boxShadow: `0 0 0 2px ${MOVE_INDICATOR_PALETTE.captureOuterHex}, inset 0 0 0 2px ${MOVE_INDICATOR_PALETTE.captureRingHex}, 0 2px 8px rgba(0,0,0,0.65)`,
+                          }}
+                          className="absolute inset-[5%] z-30 rounded-full border-[3.5px] pointer-events-none"
+                        />
+                      </>
+                    )}
+
+                    {/* Adaptive High-Contrast Coordinates */}
+                    {fIdx === 0 && (
+                      <span
+                        style={coordStyle}
+                        className="absolute top-0.5 left-1 z-30 text-[11px] font-extrabold leading-none pointer-events-none"
+                      >
+                        {rank}
+                      </span>
+                    )}
+                    {rIdx === 7 && (
+                      <span
+                        style={coordStyle}
+                        className="absolute bottom-0.5 right-1 z-30 text-[11px] font-extrabold leading-none pointer-events-none"
+                      >
+                        {file}
+                      </span>
+                    )}
+                  </button>
+                )
+              })
+            )}
+          </div>
+
+          {/* Right-Click Tactical SVG Arrows Layer */}
+          {tacticalArrows.length > 0 && (
+            <svg
+              viewBox="0 0 800 800"
+              data-testid="tactical-arrows-svg"
+              className="absolute inset-0 w-full h-full pointer-events-none z-[35]"
+            >
+              {tacticalArrows.map((arrow, idx) =>
+                renderTacticalArrow(arrow, orientation, idx)
+              )}
+            </svg>
+          )}
+
+          {/* Unclipped Floating Lock-In & Flow Streak Micro-Popups */}
+          {lockBadges.length > 0 && (
+            <div className="absolute inset-0 pointer-events-none z-40">
+              {lockBadges.map((badge) => {
+                const { row, col } = squareToDisplayRC(badge.sq, orientation)
+                const badgeStyleClass =
+                  badge.tone === 'architect'
+                    ? 'bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400 text-stone-950 border-amber-100 shadow-[0_6px_16px_rgba(245,158,11,0.5)]'
+                    : badge.tone === 'flow'
+                      ? 'bg-amber-400 text-stone-950 border-amber-100 shadow-[0_6px_14px_rgba(245,158,11,0.45)]'
+                      : `${vfx.badgeClass} border-white/80 shadow-[0_4px_12px_rgba(0,0,0,0.45)]`
+                return (
+                  <span
+                    key={badge.id}
+                    data-lock-badge={badge.sq}
+                    style={{
+                      left: `${(col + 0.5) * 12.5}%`,
+                      top: `${row * 12.5}%`,
+                    }}
+                    className={`absolute -translate-x-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full border text-[10px] font-black tracking-wide whitespace-nowrap animate-rc-float-badge ${badgeStyleClass}`}
+                  >
+                    {badge.label}
+                  </span>
+                )
+              })}
+            </div>
+          )}
+
+          {/* Zero-Rerender Lifted Drag Piece Overlay */}
+          {draggingPiece && (
+            <div
+              ref={dragGhostRef}
+              data-testid="drag-piece-overlay"
+              style={{
+                width: `${draggingPiece.squareSize}px`,
+                height: `${draggingPiece.squareSize}px`,
+                transform: `translate3d(${dragPosRef.current.x}px, ${dragPosRef.current.y}px, 0) scale(1.14)`,
+                willChange: 'transform',
+              }}
+              className="absolute top-0 left-0 z-50 pointer-events-none flex items-center justify-center drop-shadow-[0_14px_16px_rgba(0,0,0,0.52)]"
+            >
+              <ChessPieceSvg
+                piece={draggingPiece.piece}
+                color={draggingPiece.color}
+                skinId={
+                  draggingPiece.color === 'w' ? resolvedWhiteSkin : resolvedBlackSkin
+                }
+              />
+            </div>
           )}
         </div>
 
@@ -447,7 +1162,10 @@ export function ChessBoardView(props: ChessBoardViewProps) {
           <PromotionPicker
             turn={turn}
             skinId={turn === 'w' ? resolvedWhiteSkin : resolvedBlackSkin}
-            onPick={finishPromotion}
+            onPick={(promo) => {
+              lastDragDropMoveRef.current = null
+              finishPromotion(promo)
+            }}
             onCancel={handleCancelPromotion}
           />
         )}

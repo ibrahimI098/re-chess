@@ -1,4 +1,30 @@
+import type { PieceSymbol } from 'chess.js'
 import type { BoardSurface } from '../types/game'
+
+interface PieceWeightProfile {
+  pitchMul: number
+  gainMul: number
+  bodyGainMul: number
+}
+
+const PIECE_WEIGHT_PROFILES: Record<PieceSymbol, PieceWeightProfile> = {
+  p: { pitchMul: 1.12, gainMul: 0.86, bodyGainMul: 0.86 },
+  n: { pitchMul: 1.0, gainMul: 1.0, bodyGainMul: 1.0 },
+  b: { pitchMul: 1.0, gainMul: 1.0, bodyGainMul: 1.0 },
+  r: { pitchMul: 0.84, gainMul: 1.06, bodyGainMul: 1.12 },
+  q: { pitchMul: 0.84, gainMul: 1.06, bodyGainMul: 1.12 },
+  k: { pitchMul: 0.84, gainMul: 1.06, bodyGainMul: 1.12 },
+}
+
+const DEFAULT_PIECE_WEIGHT: PieceWeightProfile = {
+  pitchMul: 1.0,
+  gainMul: 1.0,
+  bodyGainMul: 1.0,
+}
+
+function resolvePieceWeight(piece?: PieceSymbol): PieceWeightProfile {
+  return piece && piece in PIECE_WEIGHT_PROFILES ? PIECE_WEIGHT_PROFILES[piece] : DEFAULT_PIECE_WEIGHT
+}
 
 interface SurfaceAcousticProfile {
   /** Initial impact body pitch (Hz) before rapid damping drop */
@@ -429,7 +455,8 @@ export class SoundEngine {
     profile: SurfaceAcousticProfile,
     startTime: number,
     intensity = 1,
-    pitchMul = 1
+    pitchMul = 1,
+    bodyGainMul = 1
   ): void {
     const p = pitchMul * this.nextPitchJitter()
 
@@ -440,7 +467,7 @@ export class SoundEngine {
       type: 'sine',
       freqStart: profile.bodyStartHz * p,
       freqEnd: profile.bodyEndHz * p,
-      gainPeak: profile.bodyGain * intensity,
+      gainPeak: profile.bodyGain * intensity * bodyGainMul,
       attack: 0.002,
     })
 
@@ -522,28 +549,38 @@ export class SoundEngine {
     }
   }
 
-  /** Tactile single piece placement adapted to the active or passed BoardSurface */
-  playMove(surface?: BoardSurface): void {
+  /** Tactile single piece placement adapted to the active or passed BoardSurface & piece weight */
+  playMove(surface?: BoardSurface, piece?: PieceSymbol): void {
     const audio = this.getPlayableContext()
     if (!audio) return
     try {
       const { ctx, out } = audio
       const profile = this.resolveProfile(surface)
-      this.playSurfaceImpact(ctx, out, profile, ctx.currentTime, 1.0, 1.0)
+      const weight = resolvePieceWeight(piece)
+      this.playSurfaceImpact(
+        ctx,
+        out,
+        profile,
+        ctx.currentTime,
+        weight.gainMul,
+        weight.pitchMul,
+        weight.bodyGainMul
+      )
     } catch {
       // Ignore WebAudio restrictions
     }
   }
 
   /** Authoritative piece capture: crisp strike/slide followed by heavier landing thud */
-  playCapture(surface?: BoardSurface): void {
+  playCapture(surface?: BoardSurface, piece?: PieceSymbol): void {
     const audio = this.getPlayableContext()
     if (!audio) return
     try {
       const { ctx, out } = audio
       const now = ctx.currentTime
       const profile = this.resolveProfile(surface)
-      const p = this.nextPitchJitter()
+      const weight = resolvePieceWeight(piece)
+      const p = this.nextPitchJitter() * weight.pitchMul
 
       // Piece-on-piece collision click + brief slide
       this.scheduleNoiseBurst(ctx, out, {
@@ -553,7 +590,7 @@ export class SoundEngine {
         freq: profile.knockHz * 1.38 * p,
         freqEnd: profile.knockHz * 0.9 * p,
         q: Math.max(2.2, profile.knockQ * 0.85),
-        gainPeak: 0.34,
+        gainPeak: 0.34 * weight.gainMul,
         attack: 0.001,
       })
       this.scheduleResonantPulse(ctx, out, {
@@ -562,12 +599,20 @@ export class SoundEngine {
         type: 'triangle',
         freqStart: profile.bodyStartHz * 1.45 * p,
         freqEnd: profile.bodyEndHz * 1.15 * p,
-        gainPeak: 0.16,
+        gainPeak: 0.16 * weight.bodyGainMul,
         attack: 0.001,
       })
 
       // Firm weighted placement on the captured square
-      this.playSurfaceImpact(ctx, out, profile, now + 0.032, 1.18, 0.92)
+      this.playSurfaceImpact(
+        ctx,
+        out,
+        profile,
+        now + 0.032,
+        1.18 * weight.gainMul,
+        0.92 * weight.pitchMul,
+        weight.bodyGainMul
+      )
     } catch {
       // Ignore WebAudio restrictions
     }
@@ -647,41 +692,61 @@ export class SoundEngine {
     }
   }
 
-  /** Precision mechanical/magnetic lock-in cue when a piece matches a blueprint target */
-  playSnapMatch(): void {
+  /**
+   * Precision mechanical brass-tumbler lock-in cue when a piece matches a blueprint target.
+   * Shifts knock center frequency up +7% per combo step (capped at +35%) and tightens the
+   * secondary detent delay — purely physical foley, strictly zero melody.
+   */
+  playSnapMatch(comboStep = 1): void {
     const audio = this.getPlayableContext()
     if (!audio) return
     try {
       const { ctx, out } = audio
       const now = ctx.currentTime
+      const step = Number.isFinite(comboStep) ? Math.max(1, Math.floor(comboStep)) : 1
+      const pitchShift = 1 + Math.min(0.35, (step - 1) * 0.07)
+      const settleDelay = Math.max(0.016, 0.036 - (step - 1) * 0.0038)
 
-      // Mechanical watch-clasp micro click
+      // 1. Primary brass-tumbler clasp click
       this.scheduleNoiseBurst(ctx, out, {
         startTime: now,
-        duration: 0.016,
+        duration: 0.015,
         filterType: 'bandpass',
-        freq: 3400,
-        q: 3.4,
-        gainPeak: 0.18,
+        freq: 3400 * pitchShift,
+        q: 3.8,
+        gainPeak: 0.19,
         attack: 0.001,
       })
 
-      // Clean crystalline lock harmonic pair
+      // 2. Tight damped mechanical housing knock resonance
       this.scheduleResonantPulse(ctx, out, {
-        startTime: now + 0.005,
-        duration: 0.16,
+        startTime: now + 0.003,
+        duration: 0.095,
         type: 'sine',
-        freqStart: 880,
-        gainPeak: 0.12,
-        attack: 0.003,
+        freqStart: 880 * pitchShift,
+        freqEnd: 825 * pitchShift,
+        gainPeak: 0.115,
+        attack: 0.002,
+      })
+
+      // 3. Tightened secondary detent settle click
+      this.scheduleNoiseBurst(ctx, out, {
+        startTime: now + settleDelay,
+        duration: 0.012,
+        filterType: 'bandpass',
+        freq: 4250 * pitchShift,
+        q: 4.4,
+        gainPeak: 0.14,
+        attack: 0.001,
       })
       this.scheduleResonantPulse(ctx, out, {
-        startTime: now + 0.038,
-        duration: 0.22,
+        startTime: now + settleDelay,
+        duration: 0.13,
         type: 'sine',
-        freqStart: 1318.5,
-        gainPeak: 0.11,
-        attack: 0.004,
+        freqStart: 1320 * pitchShift,
+        freqEnd: 1275 * pitchShift,
+        gainPeak: 0.105,
+        attack: 0.0025,
       })
     } catch {
       // Ignore WebAudio restrictions
@@ -919,6 +984,78 @@ export class SoundEngine {
         freqEnd: 240,
         gainPeak: 0.06,
         attack: 0.02,
+      })
+    } catch {
+      // Ignore WebAudio restrictions
+    }
+  }
+
+  /** Warm metallic coin clink foley for claiming quests, stamps, and rewards (zero melody) */
+  playCoinClaim(): void {
+    const audio = this.getPlayableContext()
+    if (!audio) return
+    try {
+      const { ctx, out } = audio
+      const now = ctx.currentTime
+      const p = this.nextPitchJitter()
+
+      // First coin strike transient + warm brass ring
+      this.scheduleNoiseBurst(ctx, out, {
+        startTime: now,
+        duration: 0.013,
+        filterType: 'bandpass',
+        freq: 4600 * p,
+        q: 5.0,
+        gainPeak: 0.14,
+        attack: 0.0008,
+      })
+      this.scheduleResonantPulse(ctx, out, {
+        startTime: now,
+        duration: 0.17,
+        type: 'sine',
+        freqStart: 2180 * p,
+        freqEnd: 2145 * p,
+        gainPeak: 0.11,
+        attack: 0.0015,
+      })
+      this.scheduleResonantPulse(ctx, out, {
+        startTime: now,
+        duration: 0.12,
+        type: 'sine',
+        freqStart: 3460 * p,
+        freqEnd: 3420 * p,
+        gainPeak: 0.06,
+        attack: 0.0015,
+      })
+
+      // Secondary coin-stack clink settle
+      const second = now + 0.062
+      this.scheduleNoiseBurst(ctx, out, {
+        startTime: second,
+        duration: 0.012,
+        filterType: 'bandpass',
+        freq: 5200 * p,
+        q: 5.2,
+        gainPeak: 0.12,
+        attack: 0.0008,
+      })
+      this.scheduleResonantPulse(ctx, out, {
+        startTime: second,
+        duration: 0.21,
+        type: 'sine',
+        freqStart: 2620 * p,
+        freqEnd: 2585 * p,
+        gainPeak: 0.105,
+        attack: 0.0015,
+      })
+      this.scheduleResonantPulse(ctx, out, {
+        startTime: second,
+        duration: 0.14,
+        type: 'sine',
+        freqStart: 4180 * p,
+        freqEnd: 4140 * p,
+        gainPeak: 0.055,
+        attack: 0.0015,
       })
     } catch {
       // Ignore WebAudio restrictions

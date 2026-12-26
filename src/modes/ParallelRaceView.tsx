@@ -1,10 +1,10 @@
 import { Chess } from 'chess.js'
 import {
-  Bot,
   CheckCircle2,
   Clock,
   Copy,
   Flag,
+  Gauge,
   RefreshCw,
   Timer,
   Trophy,
@@ -13,8 +13,14 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
+import { CharacterPortrait } from '../components/CharacterPortrait'
 import { DualBoardArena } from '../components/DualBoardArena'
-import { getBoardTheme, getPieceSkin } from '../config/cosmetics'
+import {
+  getCharacter,
+  pickCharacterLine,
+  type CharacterExpression,
+  type CharacterId,
+} from '../data/characters'
 import { generateBlueprint } from '../engine/blueprintGenerator'
 import { evaluateTargetMatch } from '../engine/scoringAndFeasibility'
 import { createSeededRng } from '../engine/seededRandom'
@@ -35,6 +41,7 @@ import type {
   VfxId,
 } from '../types/game'
 import { clearConfetti, fireConfetti } from '../utils/celebration'
+import { haptics } from '../utils/haptics'
 
 interface ParallelRaceViewProps {
   profile: PlayerProfile
@@ -100,6 +107,10 @@ export function ParallelRaceView({
   const activePly = roomState ? roomState.plyCount : plyCount
   const activeRule = roomState?.raceRule ?? raceRule
 
+  // Named AI sprinter: Bolt for Blitz Speed, Tempo for Efficiency Golf
+  const sprinterId: CharacterId = activeRule === 'efficiency' ? 'tempo' : 'bolt'
+  const sprinter = useMemo(() => getCharacter(sprinterId), [sprinterId])
+
   const puzzle = useMemo(
     () =>
       generateBlueprint({
@@ -114,7 +125,7 @@ export function ParallelRaceView({
 
   const totalTargets = Math.max(1, puzzle.targetSpecs.length)
 
-  // Compute realistic AI pace scaled to parMoves, rule, and player Elo (never an unfair 5.6s sprint or 89s crawl)
+  // Compute realistic AI pace scaled to parMoves, rule, and player Elo
   const aiRacePlan = useMemo(() => {
     const rng = createSeededRng(`ai-pace-${puzzle.id}-${activeRule}`)
     const eloFactor = Math.max(0.78, Math.min(1.18, 1.12 - (profile.competitiveElo - 900) / 3600))
@@ -138,7 +149,7 @@ export function ParallelRaceView({
     setRaceOutcome(null)
   }, [puzzle.id, totalTargets])
 
-  // Simulated AI Speed Racer progression scaled smoothly to parMoves & totalTargets
+  // Simulated Sprinter progression scaled smoothly to parMoves & totalTargets
   useEffect(() => {
     if (opponentType !== 'ai' || raceOutcome) return
     const timer = window.setInterval(() => {
@@ -191,7 +202,7 @@ export function ParallelRaceView({
       setWaitingForOpponent(false)
       soundEffects.playObstructionWarning()
       soundEffects.playDefeat()
-      const oppLabel = opponentType === 'ai' ? 'AI Speed Racer' : (liveOpponent?.name ?? 'Opponent')
+      const oppLabel = opponentType === 'ai' ? sprinter.name : (liveOpponent?.name ?? 'Opponent')
       setRaceOutcome({
         won: false,
         headline: `${oppLabel} Crossed the Finish Line First!`,
@@ -206,6 +217,7 @@ export function ParallelRaceView({
     liveOpponent?.name,
     youState.finishedMs,
     raceOutcome,
+    sprinter.name,
   ])
 
   // Resolve Live Room Efficiency Golf once BOTH players have finished
@@ -234,6 +246,7 @@ export function ParallelRaceView({
 
     if (won) {
       soundEffects.playVictory()
+      haptics.victory()
       fireConfetti({ particleCount: 65, spread: 75, y: 0.55 })
       onRaceWon(90, 10)
       setRaceOutcome({
@@ -429,6 +442,8 @@ export function ParallelRaceView({
         ? liveOpponent?.finishedMs
         : aiProgress.finishedMs ?? aiRacePlan.totalFinishMs
 
+    const oppName = opponentType === 'room' ? (liveOpponent?.name ?? 'Opponent') : sprinter.name
+
     let won = true
     if (activeRule === 'blitz') {
       const actualOppFinish = opponentType === 'room' ? liveOpponent?.finishedMs : aiProgress.finishedMs
@@ -447,15 +462,16 @@ export function ParallelRaceView({
     outcomeSettledRef.current = true
     if (won) {
       soundEffects.playVictory()
+      haptics.victory()
       fireConfetti({ particleCount: 65, spread: 75, y: 0.55 })
       onRaceWon(90, 10)
       setRaceOutcome({
         won: true,
-        headline: 'You Won the 1v1 Parallel Race!',
+        headline: `You Beat ${oppName} in the 1v1 Parallel Race!`,
         details:
           activeRule === 'blitz'
             ? `Solved in ${(stats.elapsedMs / 1000).toFixed(1)}s (${stats.moves} moves). +90 Coins & +10 Elo!`
-            : `Solved in ${stats.moves} moves (Par ${puzzle.parMoves}) vs Rival ${oppMoves} moves in ${(stats.elapsedMs / 1000).toFixed(1)}s. +90 Coins & +10 Elo!`,
+            : `Solved in ${stats.moves} moves (Par ${puzzle.parMoves}) vs ${oppName}’s ${oppMoves} moves in ${(stats.elapsedMs / 1000).toFixed(1)}s. +90 Coins & +10 Elo!`,
       })
     } else {
       soundEffects.playDefeat()
@@ -463,15 +479,185 @@ export function ParallelRaceView({
         won: false,
         headline:
           activeRule === 'blitz'
-            ? 'Opponent Crossed the Finish Line First!'
-            : 'Opponent Won on Efficiency!',
+            ? `${oppName} Crossed the Finish Line First!`
+            : `${oppName} Won on Efficiency!`,
         details:
           activeRule === 'blitz'
-            ? `Your time: ${(stats.elapsedMs / 1000).toFixed(1)}s vs Opponent ${((oppFinishedMs ?? stats.elapsedMs) / 1000).toFixed(1)}s.`
-            : `Your moves: ${stats.moves} vs Opponent ${oppMoves} moves.`,
+            ? `Your time: ${(stats.elapsedMs / 1000).toFixed(1)}s vs ${oppName}’s ${((oppFinishedMs ?? stats.elapsedMs) / 1000).toFixed(1)}s.`
+            : `Your moves: ${stats.moves} vs ${oppName}’s ${oppMoves} moves.`,
       })
     }
   }
+
+  // Live Lead / Lag Pace Delta pill calculation
+  const oppMatched = opponentType === 'ai' ? aiProgress.matched : (liveOpponent?.matchedCount ?? 0)
+  const oppMovesLive = opponentType === 'ai' ? aiProgress.moves : (liveOpponent?.moves ?? 0)
+  const targetDelta = youState.matched - oppMatched
+
+  const paceDelta = useMemo(() => {
+    if (raceOutcome) {
+      return raceOutcome.won
+        ? {
+            label: 'Photo Finish — You Took the Tape!',
+            tone: 'bg-[#81b64c]/20 text-[#a3d160] border-[#81b64c]/60',
+          }
+        : {
+            label: 'Outpaced at the Line — Run It Back!',
+            tone: 'bg-rose-500/20 text-rose-200 border-rose-400/50',
+          }
+    }
+    if (waitingForOpponent) {
+      return {
+        label: 'Clubhouse Leader — Waiting for Rival Finish',
+        tone: 'bg-sky-500/20 text-sky-200 border-sky-400/50',
+      }
+    }
+    if (opponentType === 'room' && !liveOpponent) {
+      return {
+        label: 'Waiting at the Starting Gate…',
+        tone: 'bg-[#21201d] text-stone-300 border-[#3d3b38]',
+      }
+    }
+
+    if (activeRule === 'efficiency') {
+      if (targetDelta > 0) {
+        return {
+          label: `Ahead by ${targetDelta} target${targetDelta === 1 ? '' : 's'}!`,
+          tone: 'bg-[#81b64c]/20 text-[#a3d160] border-[#81b64c]/60',
+        }
+      }
+      if (targetDelta < 0) {
+        const behind = Math.abs(targetDelta)
+        return {
+          label: `Behind by ${behind} — stay sharp!`,
+          tone: 'bg-rose-500/20 text-rose-200 border-rose-400/50',
+        }
+      }
+      if (youState.matched > 0 && youState.moves < oppMovesLive) {
+        return {
+          label: `Cleaner line (-${oppMovesLive - youState.moves} move${oppMovesLive - youState.moves === 1 ? '' : 's'})!`,
+          tone: 'bg-[#81b64c]/20 text-[#a3d160] border-[#81b64c]/60',
+        }
+      }
+      if (youState.matched > 0 && youState.moves > oppMovesLive) {
+        return {
+          label: `Neck & neck — tighten up (+${youState.moves - oppMovesLive}m)!`,
+          tone: 'bg-amber-500/20 text-amber-200 border-amber-400/50',
+        }
+      }
+      return {
+        label: youState.matched === 0 ? 'On your marks — count every move!' : 'Neck & neck!',
+        tone: 'bg-amber-500/15 text-amber-200 border-amber-400/45',
+      }
+    }
+
+    // Blitz Speed
+    if (targetDelta >= 2) {
+      return {
+        label: `Ahead by ${targetDelta} targets — keep flying!`,
+        tone: 'bg-[#81b64c]/20 text-[#a3d160] border-[#81b64c]/60',
+      }
+    }
+    if (targetDelta === 1) {
+      return {
+        label: 'Ahead by 1 target!',
+        tone: 'bg-[#81b64c]/20 text-[#a3d160] border-[#81b64c]/60',
+      }
+    }
+    if (targetDelta === -1) {
+      return {
+        label: 'Behind by 1 — push!',
+        tone: 'bg-rose-500/20 text-rose-200 border-rose-400/55 animate-pulse',
+      }
+    }
+    if (targetDelta <= -2) {
+      return {
+        label: `Behind by ${Math.abs(targetDelta)} — sprint!`,
+        tone: 'bg-rose-500/25 text-rose-100 border-rose-400/70 animate-pulse',
+      }
+    }
+    if (youState.matched === 0 && oppMatched === 0) {
+      return {
+        label: 'Neck & neck — sprint to the first lock!',
+        tone: 'bg-sky-500/15 text-sky-200 border-sky-400/45',
+      }
+    }
+    if (youState.matched >= totalTargets - 1) {
+      return {
+        label: 'Photo finish — final target!',
+        tone: 'bg-amber-500/25 text-amber-100 border-amber-400/70 animate-pulse',
+      }
+    }
+    return {
+      label: 'Neck & neck!',
+      tone: 'bg-amber-500/20 text-amber-200 border-amber-400/50',
+    }
+  }, [
+    raceOutcome,
+    waitingForOpponent,
+    opponentType,
+    liveOpponent,
+    activeRule,
+    targetDelta,
+    youState.matched,
+    youState.moves,
+    oppMatched,
+    oppMovesLive,
+    totalTargets,
+  ])
+
+  // Reactive Sprinter expression & split quote
+  const { sprinterExpression, sprinterQuote } = useMemo((): {
+    sprinterExpression: CharacterExpression
+    sprinterQuote: string
+  } => {
+    if (raceOutcome) {
+      return raceOutcome.won
+        ? {
+            sprinterExpression: 'impressed',
+            sprinterQuote: pickCharacterLine(sprinter, 'onVictory', seedIndex + youState.moves),
+          }
+        : {
+            sprinterExpression: 'cheering',
+            sprinterQuote: pickCharacterLine(sprinter, 'onDefeat', seedIndex + aiProgress.moves),
+          }
+    }
+    if (youState.matched === 0 && aiProgress.matched === 0) {
+      return { sprinterExpression: 'neutral', sprinterQuote: sprinter.intro }
+    }
+    if (youState.matched >= totalTargets - 1 || aiProgress.matched >= totalTargets - 1) {
+      return {
+        sprinterExpression: 'impressed',
+        sprinterQuote: pickCharacterLine(sprinter, 'onCloseCall', seedIndex + youState.matched),
+      }
+    }
+    if (targetDelta > 0) {
+      return {
+        sprinterExpression: 'impressed',
+        sprinterQuote: pickCharacterLine(sprinter, 'onFlowStreak', seedIndex + youState.matched),
+      }
+    }
+    if (targetDelta < 0) {
+      return {
+        sprinterExpression: 'cheering',
+        sprinterQuote: pickCharacterLine(sprinter, 'onRivalCounter', seedIndex + aiProgress.matched),
+      }
+    }
+    return {
+      sprinterExpression: 'neutral',
+      sprinterQuote: pickCharacterLine(sprinter, 'onEncouragement', seedIndex + youState.moves),
+    }
+  }, [
+    raceOutcome,
+    sprinter,
+    seedIndex,
+    youState.matched,
+    youState.moves,
+    aiProgress.matched,
+    aiProgress.moves,
+    totalTargets,
+    targetDelta,
+  ])
 
   return (
     <div className="space-y-4">
@@ -487,7 +673,7 @@ export function ParallelRaceView({
                 1v1 Parallel Race · Pure Skill (0% Luck)
               </h2>
               <p className="text-xs text-stone-400">
-                Both players control White &amp; Black on separate identical boards. Pure skill — hints disabled!
+                Both racers sculpt the exact same blueprint on separate boards. Pure skill — hints disabled!
               </p>
             </div>
           </div>
@@ -530,7 +716,7 @@ export function ParallelRaceView({
               aria-label="Race target mode"
               className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-bold text-stone-200"
             >
-              <option value="lit-cells">Lit Cells</option>
+              <option value="lit-cells">Zone Targets</option>
               <option value="spotlight">Spotlight Pieces</option>
               <option value="full-board">Full Blueprint</option>
             </select>
@@ -542,7 +728,7 @@ export function ParallelRaceView({
                 soundEffects.playUiClick()
                 setPlyCount(Number(e.target.value) as 4 | 6 | 8)
               }}
-              aria-label="Race ply depth"
+              aria-label="Race move depth"
               className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-bold text-stone-200"
             >
               <option value={4}>4 Moves</option>
@@ -566,7 +752,7 @@ export function ParallelRaceView({
           </div>
         </div>
 
-        {/* AI vs Live Room Strip */}
+        {/* Named Sprinter vs Live Room Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#3d3b38] text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -582,7 +768,12 @@ export function ParallelRaceView({
                   : 'bg-[#21201d] border-[#3d3b38] text-stone-300'
               }`}
             >
-              <Bot className="w-3.5 h-3.5" /> vs AI Speed Racer
+              {activeRule === 'blitz' ? (
+                <Timer className="w-3.5 h-3.5 text-sky-300" />
+              ) : (
+                <Zap className="w-3.5 h-3.5 text-amber-300" />
+              )}
+              vs {sprinter.name} · {sprinter.title}
             </button>
             <button
               type="button"
@@ -643,20 +834,30 @@ export function ParallelRaceView({
         )}
       </div>
 
+      {/* Live Lead / Lag Pace Delta Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#21201d] border border-[#3d3b38] px-3.5 py-2">
+        <div className="inline-flex items-center gap-2 text-xs font-bold text-stone-300">
+          <Gauge className="w-4 h-4 text-sky-300 shrink-0" />
+          <span>{activeRule === 'blitz' ? 'Blitz Speed Split' : `Efficiency Golf · Par ${puzzle.parMoves}`}</span>
+        </div>
+        <span
+          data-testid="race-pace-delta"
+          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border transition-colors ${paceDelta.tone}`}
+        >
+          {paceDelta.label}
+        </span>
+      </div>
+
       {/* Head-to-Head Telemetry */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div className="rounded-xl bg-[#302e2b] border border-[#81b64c]/60 p-3.5 space-y-2">
+        <div className="rounded-xl bg-[#302e2b] border border-[#81b64c]/60 p-3.5 space-y-2.5 flex flex-col justify-between">
           <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
             <span className="font-extrabold text-white">
               You ({profile.displayName}) · {profile.competitiveElo} Elo
             </span>
-            <span className="font-mono font-bold text-[#a3d160]">
-              {youState.matched}/{youState.total} matched · {youState.moves} moves
+            <span className="font-mono font-bold text-[#a3d160] tabular-nums">
+              {youState.matched}/{youState.total} locked · {youState.moves} moves
             </span>
-          </div>
-          <div className="text-[11px] text-stone-400">
-            Your Pieces: <strong className="text-stone-200">{getPieceSkin(skinId).name}</strong> · Your Board:{' '}
-            <strong className="text-stone-200">{getBoardTheme(boardThemeId).name}</strong>
           </div>
           <div className="w-full h-2.5 rounded-full bg-[#21201d] overflow-hidden">
             <div
@@ -664,48 +865,70 @@ export function ParallelRaceView({
               style={{ width: `${Math.round((youState.matched / Math.max(1, youState.total)) * 100)}%` }}
             />
           </div>
+          <div className="text-[11px] text-stone-400">
+            {activeRule === 'blitz'
+              ? 'First racer to lock all targets wins the sprint.'
+              : `Fewest moves wins (Par ${puzzle.parMoves} · tie-broken by speed).`}
+          </div>
         </div>
 
         <div className="rounded-xl bg-[#302e2b] border border-sky-500/40 p-3.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-            <span className="font-extrabold text-white">
-              {opponentType === 'ai'
-                ? 'AI Speed Racer (1450 Elo)'
-                : liveOpponent
-                  ? `${liveOpponent.name} (${liveOpponent.elo} Elo)`
-                  : 'Waiting for opponent to join room...'}
-            </span>
-            <span className="font-mono font-bold text-sky-300">
-              {opponentType === 'ai'
-                ? aiProgress.finishedMs != null
-                  ? `Finished in ${(aiProgress.finishedMs / 1000).toFixed(1)}s!`
-                  : `${aiProgress.matched}/${totalTargets} matched · ${aiProgress.moves} moves`
-                : liveOpponent
-                  ? liveOpponent.finishedMs != null
-                    ? `Finished · ${liveOpponent.moves}m (${(liveOpponent.finishedMs / 1000).toFixed(1)}s)`
-                    : `${liveOpponent.matchedCount}/${liveOpponent.totalCount} matched · ${liveOpponent.moves} moves`
-                  : '0/' + totalTargets}
-            </span>
-          </div>
-          <div className="text-[11px] text-stone-400">
-            Opponent Pieces:{' '}
-            <strong className="text-fuchsia-200">{getPieceSkin(rivalSkinId).name}</strong> (shown on your board)
-          </div>
-          <div className="w-full h-2.5 rounded-full bg-[#21201d] overflow-hidden">
-            <div
-              className="h-full bg-sky-400 transition-all duration-300"
-              style={{
-                width: `${
-                  opponentType === 'ai'
-                    ? Math.round((aiProgress.matched / totalTargets) * 100)
+          <div className="flex items-start gap-3">
+            {opponentType === 'ai' && (
+              <CharacterPortrait
+                characterId={sprinterId}
+                expression={sprinterExpression}
+                size="md"
+              />
+            )}
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                <span className="font-extrabold text-white">
+                  {opponentType === 'ai'
+                    ? `${sprinter.name} · ${sprinter.title}${sprinter.eloTag ? ` (${sprinter.eloTag})` : ''}`
                     : liveOpponent
-                      ? Math.round(
-                          (liveOpponent.matchedCount / Math.max(1, liveOpponent.totalCount)) * 100
-                        )
-                      : 0
-                }%`,
-              }}
-            />
+                      ? `${liveOpponent.name} (${liveOpponent.elo} Elo)`
+                      : 'Waiting for opponent to join room…'}
+                </span>
+                <span className="font-mono font-bold text-sky-300 tabular-nums">
+                  {opponentType === 'ai'
+                    ? aiProgress.finishedMs != null
+                      ? `Finished in ${(aiProgress.finishedMs / 1000).toFixed(1)}s!`
+                      : `${aiProgress.matched}/${totalTargets} locked · ${aiProgress.moves} moves`
+                    : liveOpponent
+                      ? liveOpponent.finishedMs != null
+                        ? `Finished · ${liveOpponent.moves}m (${(liveOpponent.finishedMs / 1000).toFixed(1)}s)`
+                        : `${liveOpponent.matchedCount}/${liveOpponent.totalCount} locked · ${liveOpponent.moves} moves`
+                      : '0/' + totalTargets}
+                </span>
+              </div>
+
+              <div className="w-full h-2.5 rounded-full bg-[#21201d] overflow-hidden">
+                <div
+                  className="h-full bg-sky-400 transition-all duration-300"
+                  style={{
+                    width: `${
+                      opponentType === 'ai'
+                        ? Math.round((aiProgress.matched / totalTargets) * 100)
+                        : liveOpponent
+                          ? Math.round(
+                              (liveOpponent.matchedCount / Math.max(1, liveOpponent.totalCount)) * 100
+                            )
+                          : 0
+                    }%`,
+                  }}
+                />
+              </div>
+
+              {opponentType === 'ai' && (
+                <p
+                  data-testid="race-sprinter-quote"
+                  className="text-[11px] italic text-stone-200/90 leading-snug"
+                >
+                  &ldquo;{sprinterQuote}&rdquo;
+                </p>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -746,7 +969,13 @@ export function ParallelRaceView({
           }`}
         >
           <div className="flex items-center gap-3">
-            {raceOutcome.won ? (
+            {opponentType === 'ai' ? (
+              <CharacterPortrait
+                characterId={sprinterId}
+                expression={raceOutcome.won ? 'impressed' : 'cheering'}
+                size="md"
+              />
+            ) : raceOutcome.won ? (
               <Trophy className="w-6 h-6 text-amber-400 shrink-0" />
             ) : (
               <CheckCircle2 className="w-6 h-6 text-rose-400 shrink-0" />
@@ -754,6 +983,11 @@ export function ParallelRaceView({
             <div>
               <div className="text-base font-extrabold text-white">{raceOutcome.headline}</div>
               <div className="text-xs text-stone-300">{raceOutcome.details}</div>
+              {opponentType === 'ai' && (
+                <div className="text-xs italic text-sky-200/90 mt-0.5">
+                  {sprinter.name}: &ldquo;{sprinterQuote}&rdquo;
+                </div>
+              )}
             </div>
           </div>
           <button

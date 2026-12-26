@@ -103,11 +103,11 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     expect(cycleBtn?.textContent?.toLowerCase()).toContain('3d')
   })
 
-  it('verifies 240-stage Story Mode, Unlock All playtest toggle, and Morphy Opera Game in World 8', () => {
+  it('verifies 240-stage Story Mode, Open All Worlds toggle, and Morphy Opera Game in World 8', () => {
     clickButtonByText(container, 'Story Mode')
     expect(container.textContent).toContain('Story Mode · Zero to Grandmaster (240 Unique Stages)')
 
-    clickButtonByText(container, 'Unlock All 8 Worlds (Playtest)')
+    clickButtonByText(container, 'Open All Worlds')
     clickButtonByText(container, 'World 8')
     clickButtonByText(container, '#211')
 
@@ -115,7 +115,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     expect(container.querySelector('[data-testid="story-side-picker"]')).not.toBeNull()
 
     clickButtonByText(container, 'Start Stage as White')
-    expect(container.textContent).toContain('Move History')
+    expect(container.textContent).toContain('Moves Played')
     expect(container.querySelector('[data-testid="story-mission-briefing"]')).not.toBeNull()
   })
 
@@ -158,7 +158,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
 
     // Return to World 1 Map, unlock all worlds, complete Stage 30 and verify Stage 31 escalates
     clickButtonByText(container, 'World 1 Map')
-    clickButtonByText(container, 'Unlock All 8 Worlds (Playtest)')
+    clickButtonByText(container, 'Open All Worlds')
     clickButtonByText(container, '#30')
     if (container.querySelector('[data-testid="story-side-picker"]')) {
       clickButtonByText(container, 'Start Stage as White')
@@ -195,7 +195,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     expect(buttonTexts.some((t) => t?.includes('Show Hint'))).toBe(false)
     expect(buttonTexts.some((t) => t?.includes('Play 1 Move'))).toBe(false)
 
-    clickButtonByText(container, 'Load Flawed Position Demo')
+    clickButtonByText(container, 'Try a Tricky Position')
     const diag = container.querySelector('[data-testid="sensei-diagnostics-list"]')
     expect(diag?.textContent).toContain('Knight (Horse) In Danger')
     expect(diag?.textContent).toContain('King Shield Weakened')
@@ -218,7 +218,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     clickButtonByText(container, 'Profile & Cloud')
-    expect(container.textContent).toContain('Local Cloud Sandbox Active')
+    expect(container.textContent).toContain('Device Save · Studio League')
     expect(container.textContent).not.toContain('Playtest: Sync Hikaru')
 
     // Complete Mentor Warmup (+35 Karma -> 120)
@@ -330,7 +330,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     // 1. 1v1 Parallel Race (anti-cheat: hints & Play 1 Move are disabled)
     clickButtonByText(container, '1v1 Race')
     expect(container.textContent).toContain('1v1 Parallel Race · Pure Skill')
-    expect(container.textContent).toContain('AI Speed Racer')
+    expect(container.textContent).toContain('Bolt')
     const raceButtons = Array.from(container.querySelectorAll('button')).map((b) =>
       b.textContent?.trim()
     )
@@ -346,7 +346,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     )
     for (let step = 0; step < 6; step++) {
       const stepBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Play 1 Step')
+        b.textContent?.includes('Ask Partner for a Move')
       )
       if (stepBtn && !stepBtn.disabled) {
         act(() => {
@@ -369,7 +369,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     const hardCoopButtons = Array.from(container.querySelectorAll('button')).map((b) =>
       b.textContent?.trim()
     )
-    expect(hardCoopButtons.some((t) => t?.includes('Play 1 Step'))).toBe(false)
+    expect(hardCoopButtons.some((t) => t?.includes('Ask Partner for a Move'))).toBe(false)
 
     // 3. Royale Elimination Cup (30 Players · 5 Rounds · anti-cheat + live timer & ticker)
     clickButtonByText(container, 'Royale Cup')
@@ -384,7 +384,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     expect(royaleButtons.some((t) => t?.includes('Play 1 Move'))).toBe(false)
     expect(royaleButtons.some((t) => t?.includes('Show Hint'))).toBe(false)
 
-    clickButtonByText(container, 'Submit Current Points')
+    clickButtonByText(container, 'Lock In Score Early')
     expect(container.querySelector('[data-testid="royale-cutoff-banner"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="royale-standings-list"]')?.textContent).toContain(
       'ELIMINATED'
@@ -468,12 +468,6 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     clickButtonByText(container, '#1')
     clickButtonByText(container, 'Start Stage as White')
 
-    const oppBadge = container.querySelector('[data-testid="opponent-skin-badge"]')
-    const playerBadge = container.querySelector('[data-testid="player-cosmetics-badge"]')
-    expect(oppBadge?.textContent).toContain('Pieces:')
-    expect(playerBadge?.textContent).toContain('Your Pieces:')
-    expect(playerBadge?.textContent).toContain('Your Board:')
-
     const storyBoard = container.querySelector('[data-board-view]') as HTMLElement
     expect(storyBoard).not.toBeNull()
     expect(storyBoard.dataset.whiteSkin).toBe('staunton')
@@ -498,7 +492,6 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     expect(sabotageBoard.dataset.whiteSkin).toBe('staunton')
     expect(sabotageBoard.dataset.blackSkin).toBe('sakura')
     expect(sabotageBoard.dataset.boardTheme).toBe('emerald-club')
-    expect(container.textContent).toContain('Pieces: Sakura Porcelain')
 
     // 3. Selecting a pawn renders high-contrast dual-ring legal move indicators on both light & dark squares
     const e2Btn = sabotageBoard.querySelector('[data-square="e2"]') as HTMLButtonElement
@@ -568,14 +561,15 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     expect(container.textContent).not.toContain('Show Hint')
     expect(container.textContent).not.toContain('Play 1 Move')
 
-    // Switch side to vs AI · Black (24 plies, player at bottom as Black)
+    // Switch side to vs AI · Black (12 moves, player at bottom as Black)
     const blackBtn = container.querySelector('[data-testid="quickplay-side-b"]') as HTMLButtonElement
     act(() => {
       blackBtn.click()
     })
     expect(container.textContent).toContain('You (Black)')
-    expect(container.textContent).toContain('Opponent AI (White)')
-    expect(container.textContent).toContain('Depth 24 ply')
+    expect(container.textContent).toContain('Grandmaster Rival')
+    expect(container.textContent).toContain('(White)')
+    expect(container.textContent).toContain('12 moves · 14-move budget')
 
     // Switch to Solo 2-Sides (strict solo stakes + 26 move budget)
     const soloBtn = container.querySelector('[data-testid="quickplay-side-solo"]') as HTMLButtonElement
@@ -689,7 +683,7 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
 
   it('verifies Story Mode Boss Milestones (#10 Mini-Boss, #30 World Boss) and World 4-8 SAN spoiler toggle', () => {
     clickButtonByText(container, 'Story Mode')
-    clickButtonByText(container, 'Unlock All 8 Worlds (Playtest)')
+    clickButtonByText(container, 'Open All Worlds')
 
     // Stage #10 Mini-Boss
     clickButtonByText(container, '#10')
@@ -809,5 +803,156 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
 
     expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining('Re:Chess'))
     expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining('Moves'))
+  })
+
+  it('verifies Cozy Home Hub time-of-day greeting, DailyQuestsCard, and 3-section Studio Shelf', () => {
+    const greetingPill = container.querySelector('[data-testid="home-greeting-pill"]')
+    expect(greetingPill).not.toBeNull()
+    expect(greetingPill?.textContent).toMatch(/Good morning|Good afternoon|Good evening|Quiet night/i)
+
+    const questsCard = container.querySelector('[data-testid="daily-quests-card"]')
+    expect(questsCard).not.toBeNull()
+    expect(questsCard?.textContent).toContain("Today's Gentle Quests")
+
+    expect(container.textContent).toContain('Solo Craft')
+    expect(container.textContent).toContain('Learn & Mystery')
+    expect(container.textContent).toContain('Compete & Create')
+  })
+
+  it('verifies AudioMoodDrawer 1-Tap Cozy Presets, Living atmosphere visuals, and Touch haptics toggles', () => {
+    const trigger = container.querySelector('[data-testid="audio-mood-trigger"]') as HTMLButtonElement
+    expect(trigger).not.toBeNull()
+    act(() => {
+      trigger.click()
+    })
+
+    const rainyPreset = document.body.querySelector(
+      '[data-testid="cozy-preset-rainy-study"]'
+    ) as HTMLButtonElement
+    expect(rainyPreset).not.toBeNull()
+    expect(rainyPreset.textContent).toContain('Rainy Study')
+
+    act(() => {
+      rainyPreset.click()
+    })
+    const rainyMoodBtn = document.body.querySelector(
+      '[data-testid="ambient-mood-rainy-window"]'
+    ) as HTMLButtonElement
+    expect(rainyMoodBtn?.getAttribute('aria-pressed')).toBe('true')
+    expect(document.documentElement.dataset.uiTheme).toBe('walnut-hearth')
+
+    const visualsToggle = document.body.querySelector(
+      '[data-testid="audio-toggle-ambient-visuals"]'
+    ) as HTMLButtonElement
+    expect(visualsToggle).not.toBeNull()
+    expect(visualsToggle.getAttribute('aria-checked')).toBe('true')
+    act(() => {
+      visualsToggle.click()
+    })
+    expect(visualsToggle.getAttribute('aria-checked')).toBe('false')
+
+    const hapticsToggle = document.body.querySelector(
+      '[data-testid="audio-toggle-haptics"]'
+    ) as HTMLButtonElement
+    expect(hapticsToggle).not.toBeNull()
+    expect(hapticsToggle.getAttribute('aria-checked')).toBe('true')
+    act(() => {
+      hapticsToggle.click()
+    })
+    expect(hapticsToggle.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('verifies Profile ArchitectPassport title equip and Store 1-Tap Curated Style Sets', () => {
+    // Solve Story Stage #1 to unlock the First Blueprint stamp
+    clickButtonByText(container, 'Story Mode')
+    clickButtonByText(container, '#1')
+    clickButtonByText(container, 'Start Stage as White')
+    for (let i = 0; i < 8; i++) {
+      const playBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Play 1 Move')
+      )
+      if (!playBtn || playBtn.disabled) break
+      act(() => {
+        playBtn.click()
+      })
+    }
+
+    // Open Profile & Cloud -> ArchitectPassport -> Equip First Blueprint title
+    clickButtonByText(container, 'Profile & Cloud')
+    const passport = container.querySelector('[data-testid="architect-passport"]')
+    expect(passport).not.toBeNull()
+    const firstStampBtn = container.querySelector(
+      '[data-testid="stamp-card-first-blueprint"]'
+    ) as HTMLButtonElement
+    expect(firstStampBtn).not.toBeNull()
+    expect(firstStampBtn.disabled).toBe(false)
+    act(() => {
+      firstStampBtn.click()
+    })
+    expect(passport?.textContent).toContain('Equipped Title: First Blueprint')
+
+    // Return to Home Hub and confirm equipped title appears
+    clickButtonByText(container, 'Home Hub')
+    expect(container.querySelector('[data-testid="home-equipped-title"]')?.textContent).toContain(
+      'First Blueprint'
+    )
+
+    // Store 1-Tap Curated Style Sets (Cozy Cabin)
+    clickButtonByText(container, 'Store')
+    const curatedStrip = container.querySelector('[data-testid="store-curated-sets"]')
+    expect(curatedStrip).not.toBeNull()
+    const cozyCabinBtn = container.querySelector(
+      '[data-testid="curated-set-cozy-cabin"]'
+    ) as HTMLButtonElement
+    expect(cozyCabinBtn).not.toBeNull()
+    act(() => {
+      cozyCabinBtn.click()
+    })
+    expect(container.querySelector('[data-testid="store-toast"]')?.textContent).toContain(
+      'Cozy Cabin'
+    )
+  })
+
+  it('verifies Mode Soul & Spark surfaces across Story, Sensei, Detective, Sabotage, Royale, and Leaderboards', async () => {
+    // 1. Story Mode Rival Clara portrait & banter
+    clickButtonByText(container, 'Story Mode')
+    expect(container.textContent).toContain('Clara')
+    clickButtonByText(container, '#1')
+    expect(container.querySelector('[data-testid="story-rival-prestage-card"]')?.textContent).toContain(
+      'Clara'
+    )
+    clickButtonByText(container, 'Start Stage as White')
+    expect(container.querySelector('[data-testid="story-rival-banter"]')?.textContent).toContain(
+      'Clara'
+    )
+
+    // 2. Sensei Coach Position Harmony Meter
+    clickButtonByText(container, 'Sensei Coach')
+    const harmonyMeter = container.querySelector('[data-testid="sensei-harmony-meter"]')
+    expect(harmonyMeter).not.toBeNull()
+    expect(harmonyMeter?.textContent).toContain('Position Harmony')
+
+    // 3. Detective Mode Noir Dossier
+    clickButtonByText(container, 'Detective')
+    const dossier = container.querySelector('[data-testid="detective-case-dossier"]')
+    expect(dossier).not.toBeNull()
+    expect(dossier?.textContent).toContain('Inspector Noir')
+    expect(dossier?.textContent).toContain('Witness Note')
+
+    // 4. 1v1 Sabotage Momentum Bar
+    clickButtonByText(container, '1v1 Sabotage')
+    expect(container.querySelector('[data-testid="sabotage-momentum-bar"]')).not.toBeNull()
+
+    // 5. Royale Cup live SAFE / DANGER cutoff zone
+    clickButtonByText(container, 'Royale Cup')
+    clickButtonByText(container, 'Launch 30-Player Royale Tournament')
+    expect(container.querySelector('[data-testid="royale-cutoff-zone"]')).not.toBeNull()
+
+    // 6. Leaderboards Top-3 Medal Podium (awaits async standings fetch)
+    clickButtonByText(container, 'Leaderboards')
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    expect(container.querySelector('[data-testid="leaderboard-podium"]')).not.toBeNull()
   })
 })

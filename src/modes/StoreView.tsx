@@ -46,6 +46,70 @@ type StoreCategory = 'pieces' | 'boards' | 'fx' | 'environments'
 type FilterMode = 'all' | 'owned' | 'locked'
 type SortMode = 'rarity' | 'price'
 
+interface CuratedStyleSet {
+  id: string
+  name: string
+  tagline: string
+  skinId: PieceSkinId
+  boardThemeId: BoardThemeId
+  vfxId: VfxId
+  environmentId: EnvironmentId
+  swatchFrom: string
+  swatchTo: string
+  accentHex: string
+}
+
+const CURATED_STYLE_SETS: CuratedStyleSet[] = [
+  {
+    id: 'cozy-cabin',
+    name: 'Cozy Cabin',
+    tagline: 'Warm maple, sculpted Dubrovnik & fireside study',
+    skinId: 'dubrovnik',
+    boardThemeId: 'dubrovnik-maple',
+    vfxId: 'gold-spark',
+    environmentId: 'cozy-library',
+    swatchFrom: '#e9d3b0',
+    swatchTo: '#7b4f2b',
+    accentHex: '#f59e0b',
+  },
+  {
+    id: 'tournament-pro',
+    name: 'Tournament Pro',
+    tagline: 'Crisp club walnut & weighted boxwood precision',
+    skinId: 'ebony-boxwood',
+    boardThemeId: 'lichess-classic',
+    vfxId: 'emerald-snap',
+    environmentId: 'studio',
+    swatchFrom: '#f0d9b5',
+    swatchTo: '#b58863',
+    accentHex: '#81b64c',
+  },
+  {
+    id: 'midnight-neon',
+    name: 'Midnight Neon',
+    tagline: 'Synthwave skyline & luminous arcade lock-in',
+    skinId: 'neon',
+    boardThemeId: 'midnight-neon',
+    vfxId: 'cyber-pulse',
+    environmentId: 'neon-city',
+    swatchFrom: '#1e293b',
+    swatchTo: '#0f172a',
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'royal-marble',
+    name: 'Royal Marble',
+    tagline: 'Carved onyx marble beside a sunlit sea pavilion',
+    skinId: 'marble-onyx',
+    boardThemeId: 'marble-tournament',
+    vfxId: 'prism-burst',
+    environmentId: 'ocean-pavilion',
+    swatchFrom: '#e7e5e4',
+    swatchTo: '#57534e',
+    accentHex: '#c084fc',
+  },
+]
+
 const RARITY_ORDER: Record<CosmeticRarity, number> = {
   common: 0,
   rare: 1,
@@ -80,6 +144,7 @@ export function StoreView({
   const fxTimerRef = useRef<number | null>(null)
   const fxResetTimerRef = useRef<number | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
+  const [activeStyleSetId, setActiveStyleSetId] = useState<string | null>(null)
 
   const [previewSelection, setPreviewSelection] = useState<{
     pieces?: PieceSkinId
@@ -148,11 +213,25 @@ export function StoreView({
 
   const handlePreviewItem = (category: StoreCategory, id: string) => {
     soundEffects.playUiClick()
+    setActiveStyleSetId(null)
     setPreviewSelection((prev) => ({
       ...prev,
       [category]: id,
     }))
     setMobilePreviewOpen(true)
+  }
+
+  const handleApplyCuratedSet = (set: CuratedStyleSet) => {
+    soundEffects.playUiClick()
+    setActiveStyleSetId(set.id)
+    setPreviewSelection({
+      pieces: set.skinId,
+      boards: set.boardThemeId,
+      fx: set.vfxId,
+      environments: set.environmentId,
+    })
+    setMobilePreviewOpen(true)
+    setToastMsg(`Previewing ${set.name} set (Pieces + Board + FX + 3D Scene)`)
   }
 
   const handleTestLockInFx = () => {
@@ -432,6 +511,69 @@ export function StoreView({
             <Award className="w-4 h-4" />
             Mentor Karma: {profile.mentorKarma}
           </div>
+        </div>
+      </div>
+
+      {/* 1-Tap Curated Style Sets (Previews Pieces + Board + FX + 3D Scene together) */}
+      <div
+        data-testid="store-curated-sets"
+        className="rc-card p-3.5 sm:p-4 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+            <h3 className="text-xs sm:text-sm font-extrabold text-white">
+              1-Tap Curated Style Sets
+            </h3>
+          </div>
+          <span className="text-[11px] text-stone-400">
+            Tap any curated room to preview Pieces + Board + FX + 3D Scene together
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
+          {CURATED_STYLE_SETS.map((set) => {
+            const active = activeStyleSetId === set.id
+            return (
+              <button
+                key={set.id}
+                type="button"
+                data-testid={`curated-set-${set.id}`}
+                onClick={() => handleApplyCuratedSet(set)}
+                className={`text-left rounded-xl p-2.5 border transition cursor-pointer flex items-center gap-2.5 ${
+                  active
+                    ? 'bg-[#81b64c]/18 border-[#81b64c] ring-1 ring-[#81b64c]/40'
+                    : 'bg-[#21201d] border-[#3d3b38] hover:border-stone-500 hover:bg-[#2a2825]'
+                }`}
+              >
+                <div
+                  style={{
+                    background: `linear-gradient(135deg, ${set.swatchFrom} 0%, ${set.swatchTo} 100%)`,
+                    boxShadow: `inset 0 0 0 2px ${set.accentHex}88`,
+                  }}
+                  className="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center shadow-inner"
+                >
+                  <ChessPieceSvg
+                    piece="n"
+                    color="w"
+                    skinId={set.skinId}
+                    className="w-7 h-7"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-extrabold text-white truncate">
+                      {set.name}
+                    </span>
+                    {active && <Check className="w-3.5 h-3.5 text-[#a3d160] shrink-0" />}
+                  </div>
+                  <p className="text-[10px] text-stone-400 line-clamp-2 leading-snug mt-0.5">
+                    {set.tagline}
+                  </p>
+                </div>
+              </button>
+            )
+          })}
         </div>
       </div>
 

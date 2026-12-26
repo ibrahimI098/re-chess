@@ -9,13 +9,17 @@ import {
   getEnvironment,
   getVfxConfig,
 } from '../../config/cosmetics'
-import type { BoardSurface } from '../../types/game'
+import type { AmbientMoodId, BoardSurface } from '../../types/game'
 import {
   MOVE_INDICATOR_PALETTE,
   relativeLuminance,
 } from '../../utils/boardContrast'
 import { ChessBoardView, type ChessBoardViewProps } from '../ChessBoardView'
-import { useCosmeticsEnvironment } from '../CosmeticsContext'
+import {
+  useCosmeticsAmbientMood,
+  useCosmeticsAmbientVisuals,
+  useCosmeticsEnvironment,
+} from '../CosmeticsContext'
 import { PromotionPicker } from '../PromotionPicker'
 import { useBoardInteraction } from '../useBoardInteraction'
 import {
@@ -34,6 +38,7 @@ interface ActiveTween {
   fromZ: number
   toX: number
   toZ: number
+  baseRotY: number
   startMs: number
   durationMs: number
 }
@@ -82,6 +87,22 @@ const DEFAULT_ORBIT: CameraOrbitState = {
   zoom: 1,
 }
 
+const INTRO_START_ORBIT: CameraOrbitState = {
+  yawOffset: -0.22,
+  polar: 0.56,
+  zoom: 0.88,
+}
+
+interface MoodParticlesHandle {
+  points: THREE.Points
+  geo: THREE.BufferGeometry
+  mat: THREE.PointsMaterial
+  velocities: Float32Array
+  phases: Float32Array
+  mood: Exclude<AmbientMoodId, 'off'>
+  baseOpacity: number
+}
+
 interface SceneHandles {
   renderer: THREE.WebGLRenderer
   scene: THREE.Scene
@@ -90,9 +111,16 @@ interface SceneHandles {
   hemiLight: THREE.HemisphereLight
   keyLight: THREE.DirectionalLight
   fillLight: THREE.DirectionalLight
+  selectionRimLight: THREE.PointLight
+  pieceHaloMesh: THREE.Mesh
+  pieceHaloMat: THREE.MeshBasicMaterial
   starsPoints: THREE.Points | null
+  particleSpriteTex: THREE.CanvasTexture | null
+  moodParticles: MoodParticlesHandle | null
   frameMat: THREE.MeshStandardMaterial
+  frameTexture: THREE.Texture | null
   inlayMat: THREE.MeshStandardMaterial
+  aoShadowTex: THREE.CanvasTexture | null
   tiles: Array<{ mesh: THREE.Mesh; light: boolean; variant: 0 | 1 }>
   tileMats: {
     l0: THREE.Material
@@ -120,6 +148,292 @@ interface SceneHandles {
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function createSoftParticleTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null
+  const canvas = document.createElement('canvas')
+  canvas.width = 32
+  canvas.height = 32
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  const grad = ctx.createRadialGradient(16, 16, 0.5, 16, 16, 15.5)
+  grad.addColorStop(0, 'rgba(255,255,255,1)')
+  grad.addColorStop(0.45, 'rgba(255,255,255,0.5)')
+  grad.addColorStop(1, 'rgba(255,255,255,0)')
+  ctx.fillStyle = grad
+  ctx.fillRect(0, 0, 32, 32)
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}
+
+function createCabinetAoShadowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 256
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.clearRect(0, 0, 256, 256)
+  // Layered soft concentric rounded squares to simulate warm ambient occlusion under the cabinet
+  const layers = [
+    { pad: 14, r: 28, alpha: 0.08 },
+    { pad: 24, r: 24, alpha: 0.14 },
+    { pad: 34, r: 20, alpha: 0.22 },
+    { pad: 42, r: 16, alpha: 0.34 },
+  ]
+  for (const l of layers) {
+    const x = l.pad
+    const y = l.pad
+    const s = 256 - l.pad * 2
+    ctx.fillStyle = `rgba(6, 5, 4, ${l.alpha})`
+    ctx.beginPath()
+    ctx.moveTo(x + l.r, y)
+    ctx.lineTo(x + s - l.r, y)
+    ctx.quadraticCurveTo(x + s, y, x + s, y + l.r)
+    ctx.lineTo(x + s, y + s - l.r)
+    ctx.quadraticCurveTo(x + s, y + s, x + s - l.r, y + s)
+    ctx.lineTo(x + l.r, y + s)
+    ctx.quadraticCurveTo(x, y + s, x, y + s - l.r)
+    ctx.lineTo(x, y + l.r)
+    ctx.quadraticCurveTo(x, y, x + l.r, y)
+    ctx.closePath()
+    ctx.fill()
+  }
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}
+
+function buildMoodParticles(
+  mood: AmbientMoodId,
+  spriteTex: THREE.CanvasTexture | null,
+  isMobile: boolean
+): MoodParticlesHandle | null {
+  if (mood === 'off') return null
+  const count = isMobile ? 45 : 90
+  const positions = new Float32Array(count * 3)
+  const velocities = new Float32Array(count * 3)
+  const phases = new Float32Array(count)
+
+  let colorHex = '#fde68a'
+  let size = 0.14
+  let baseOpacity = 0.38
+  let additive = true
+
+  switch (mood) {
+    case 'rainy-window':
+    case 'soft-thunderstorm':
+      colorHex = '#bae6fd'
+      size = mood === 'soft-thunderstorm' ? 0.11 : 0.1
+      baseOpacity = 0.34
+      additive = false
+      break
+    case 'cozy-fireplace':
+      colorHex = '#fb923c'
+      size = 0.16
+      baseOpacity = 0.5
+      additive = true
+      break
+    case 'night-forest':
+      colorHex = '#bef264'
+      size = 0.18
+      baseOpacity = 0.48
+      additive = true
+      break
+    case 'mountain-wind':
+      colorHex = '#f0f9ff'
+      size = 0.13
+      baseOpacity = 0.44
+      additive = false
+      break
+    case 'zen-fountain':
+      colorHex = '#fbcfe8'
+      size = 0.16
+      baseOpacity = 0.46
+      additive = false
+      break
+    case 'ocean-shore':
+      colorHex = '#bae6fd'
+      size = 0.19
+      baseOpacity = 0.3
+      additive = false
+      break
+    case 'cozy-train':
+      colorHex = '#fcd34d'
+      size = 0.22
+      baseOpacity = 0.38
+      additive = true
+      break
+    default:
+      // open-meadow, quiet-cafe, library-study
+      colorHex = '#fde68a'
+      size = 0.14
+      baseOpacity = 0.36
+      additive = true
+      break
+  }
+
+  for (let i = 0; i < count; i++) {
+    const i3 = i * 3
+    phases[i] = Math.random() * Math.PI * 2
+
+    if (mood === 'cozy-train') {
+      // Pass laterally behind the board so pieces stay crisp
+      positions[i3] = (Math.random() - 0.5) * 16
+      positions[i3 + 1] = 0.4 + Math.random() * 4.8
+      positions[i3 + 2] = -4.2 - Math.random() * 4.5
+      velocities[i3] = -(2.4 + Math.random() * 2.0)
+      velocities[i3 + 1] = 0
+      velocities[i3 + 2] = 0
+    } else if (mood === 'cozy-fireplace') {
+      // Spawn embers around table perimeter so they frame the board warmly
+      const angle = Math.random() * Math.PI * 2
+      const radius = 3.8 + Math.random() * 3.4
+      positions[i3] = Math.cos(angle) * radius
+      positions[i3 + 1] = -0.4 + Math.random() * 5.2
+      positions[i3 + 2] = Math.sin(angle) * radius
+      velocities[i3] = (Math.random() - 0.5) * 0.24
+      velocities[i3 + 1] = 0.45 + Math.random() * 0.5
+      velocities[i3 + 2] = (Math.random() - 0.5) * 0.24
+    } else if (mood === 'rainy-window' || mood === 'soft-thunderstorm') {
+      positions[i3] = (Math.random() - 0.5) * 14
+      positions[i3 + 1] = -0.3 + Math.random() * 6.2
+      positions[i3 + 2] = (Math.random() - 0.5) * 14
+      velocities[i3] = mood === 'soft-thunderstorm' ? -0.7 : -0.45
+      velocities[i3 + 1] = mood === 'soft-thunderstorm' ? -4.8 : -3.6
+      velocities[i3 + 2] = 0.15
+    } else if (mood === 'mountain-wind') {
+      positions[i3] = (Math.random() - 0.5) * 14
+      positions[i3 + 1] = 0.1 + Math.random() * 6.0
+      positions[i3 + 2] = (Math.random() - 0.5) * 14
+      velocities[i3] = 0.65 + Math.random() * 0.55
+      velocities[i3 + 1] = -(0.5 + Math.random() * 0.45)
+      velocities[i3 + 2] = (Math.random() - 0.5) * 0.2
+    } else if (mood === 'zen-fountain') {
+      positions[i3] = (Math.random() - 0.5) * 14
+      positions[i3 + 1] = 0.2 + Math.random() * 5.8
+      positions[i3 + 2] = (Math.random() - 0.5) * 14
+      velocities[i3] = -(0.2 + Math.random() * 0.22)
+      velocities[i3 + 1] = -(0.28 + Math.random() * 0.24)
+      velocities[i3 + 2] = (Math.random() - 0.5) * 0.15
+    } else if (mood === 'ocean-shore') {
+      positions[i3] = (Math.random() - 0.5) * 14
+      positions[i3 + 1] = 0.1 + Math.random() * 3.8
+      positions[i3 + 2] = (Math.random() - 0.5) * 14
+      velocities[i3] = 0.22 + Math.random() * 0.2
+      velocities[i3 + 1] = (Math.random() - 0.5) * 0.08
+      velocities[i3 + 2] = (Math.random() - 0.5) * 0.12
+    } else {
+      // night-forest, open-meadow, quiet-cafe, library-study
+      positions[i3] = (Math.random() - 0.5) * 14
+      positions[i3 + 1] = 0.35 + Math.random() * 5.2
+      positions[i3 + 2] = (Math.random() - 0.5) * 14
+      const speed = mood === 'library-study' ? 0.09 : 0.16
+      velocities[i3] = (Math.random() - 0.5) * speed
+      velocities[i3 + 1] = (Math.random() - 0.5) * speed * 0.7
+      velocities[i3 + 2] = (Math.random() - 0.5) * speed
+    }
+  }
+
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  const mat = new THREE.PointsMaterial({
+    color: new THREE.Color(colorHex),
+    size,
+    sizeAttenuation: true,
+    map: spriteTex ?? undefined,
+    alphaTest: 0.01,
+    transparent: true,
+    opacity: baseOpacity,
+    depthWrite: false,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+  })
+  const points = new THREE.Points(geo, mat)
+  points.frustumCulled = false
+
+  return {
+    points,
+    geo,
+    mat,
+    velocities,
+    phases,
+    mood,
+    baseOpacity,
+  }
+}
+
+function stepMoodParticles(mp: MoodParticlesHandle, dt: number, sec: number): void {
+  const posAttr = mp.geo.attributes.position as THREE.BufferAttribute
+  const arr = posAttr.array as Float32Array
+  const vel = mp.velocities
+  const ph = mp.phases
+  const count = ph.length
+
+  if (mp.mood === 'night-forest') {
+    mp.mat.opacity = mp.baseOpacity * (0.68 + 0.32 * Math.sin(sec * 1.15))
+  } else if (mp.mood === 'ocean-shore') {
+    mp.mat.opacity = mp.baseOpacity * (0.75 + 0.25 * Math.sin(sec * 0.65))
+  }
+
+  for (let i = 0; i < count; i++) {
+    const i3 = i * 3
+    const phase = ph[i]
+    let x = arr[i3] + vel[i3] * dt
+    let y = arr[i3 + 1] + vel[i3 + 1] * dt
+    let z = arr[i3 + 2] + vel[i3 + 2] * dt
+
+    if (mp.mood === 'cozy-fireplace') {
+      x += Math.sin(sec * 1.7 + phase) * 0.22 * dt
+      z += Math.cos(sec * 1.4 + phase) * 0.22 * dt
+      if (y > 5.4) {
+        y = -0.35
+        const angle = Math.random() * Math.PI * 2
+        const radius = 3.8 + Math.random() * 3.4
+        x = Math.cos(angle) * radius
+        z = Math.sin(angle) * radius
+      }
+    } else if (mp.mood === 'rainy-window' || mp.mood === 'soft-thunderstorm') {
+      if (y < -0.5) {
+        y = 5.8
+        x = (Math.random() - 0.5) * 14
+        z = (Math.random() - 0.5) * 14
+      }
+    } else if (mp.mood === 'cozy-train') {
+      if (x < -8.2) {
+        x = 8.2
+        y = 0.4 + Math.random() * 4.8
+      }
+    } else if (mp.mood === 'mountain-wind' || mp.mood === 'zen-fountain') {
+      x += Math.sin(sec * 1.2 + phase) * 0.28 * dt
+      z += Math.cos(sec * 0.9 + phase) * 0.16 * dt
+      if (y < -0.2) {
+        y = 5.8
+        x = (Math.random() - 0.5) * 14
+        z = (Math.random() - 0.5) * 14
+      }
+      if (x > 7.5) x = -7.5
+      if (x < -7.5) x = 7.5
+    } else {
+      // Gentle swirling drift (open-meadow, night-forest, ocean-shore, quiet-cafe, library-study)
+      x += Math.sin(sec * 0.65 + phase) * 0.14 * dt
+      y += Math.cos(sec * 0.55 + phase * 1.2) * 0.1 * dt
+      z += Math.sin(sec * 0.5 + phase * 0.8) * 0.12 * dt
+      if (x > 7.2) x = -7.2
+      if (x < -7.2) x = 7.2
+      if (z > 7.2) z = -7.2
+      if (z < -7.2) z = 7.2
+      if (y > 5.8) y = 0.3
+      if (y < 0.2) y = 5.6
+    }
+
+    arr[i3] = x
+    arr[i3 + 1] = y
+    arr[i3 + 2] = z
+  }
+
+  posAttr.needsUpdate = true
 }
 
 function createCoordMesh(
@@ -323,6 +637,8 @@ function createBoardSnapshot(chess: ChessBoardViewProps['chess']): Map<Square, {
 
 export default function ChessBoard3D(props: ChessBoardViewProps) {
   const contextEnvId = useCosmeticsEnvironment()
+  const activeAmbientMood = useCosmeticsAmbientMood()
+  const ambientVisualsEnabled = useCosmeticsAmbientVisuals()
   const {
     chess,
     interactive = true,
@@ -359,7 +675,12 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
   const mountRef = useRef<HTMLDivElement | null>(null)
   const sceneRef = useRef<SceneHandles | null>(null)
   const orbitTargetRef = useRef<CameraOrbitState>({ ...DEFAULT_ORBIT })
-  const orbitCurrentRef = useRef<CameraOrbitState>({ ...DEFAULT_ORBIT })
+  const orbitCurrentRef = useRef<CameraOrbitState>(
+    prefersReducedMotion() ? { ...DEFAULT_ORBIT } : { ...INTRO_START_ORBIT }
+  )
+  const introUntilMsRef = useRef<number>(
+    prefersReducedMotion() ? 0 : performance.now() + 850
+  )
   const padDragRef = useRef<{
     pointerId: number
     startX: number
@@ -469,6 +790,15 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     roomEnv.dispose()
     pmrem.dispose()
 
+    const reduceMotion = prefersReducedMotion()
+    if (!reduceMotion) {
+      orbitCurrentRef.current = { ...INTRO_START_ORBIT }
+      introUntilMsRef.current = performance.now() + 850
+    } else {
+      orbitCurrentRef.current = { ...DEFAULT_ORBIT }
+      introUntilMsRef.current = 0
+    }
+
     const camera = new THREE.PerspectiveCamera(26, width / height, 0.1, 120)
     applySphericalCamera(camera, orientationRef.current, orbitCurrentRef.current)
 
@@ -502,13 +832,19 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     fillLight.position.set(-5.5, 6.5, -5.5)
     scene.add(fillLight)
 
+    // Subtle warm rim PointLight for selected & hovered interactive pieces (zero material clones)
+    const selectionRimLight = new THREE.PointLight('#fde68a', 0, 3.4, 2)
+    selectionRimLight.castShadow = false
+    selectionRimLight.position.set(0, 1.35, 0)
+    scene.add(selectionRimLight)
+
     const instanceGeos: THREE.BufferGeometry[] = []
     const instanceMats: THREE.Material[] = []
 
     const theme = getBoardTheme(boardThemeId)
     const frameMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(theme.frameHex),
-      roughness: 0.68,
+      roughness: 0.64,
       metalness: 0.08,
       envMapIntensity: envCfg.envIntensity,
     })
@@ -544,40 +880,78 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
 
     const defaultInlay = new THREE.Color(theme.frameHex).lerp(
       new THREE.Color('#ffffff'),
-      0.24
+      0.26
     )
     const inlayMat = new THREE.MeshStandardMaterial({
       color: theme.inlayHex ? new THREE.Color(theme.inlayHex) : defaultInlay,
-      roughness: 0.45,
-      metalness: 0.28,
-      envMapIntensity: envCfg.envIntensity,
+      roughness: 0.34,
+      metalness: 0.55,
+      envMapIntensity: envCfg.envIntensity * 1.35,
     })
     instanceMats.push(inlayMat)
 
-    const barNSGeo = new THREE.BoxGeometry(8.3, 0.032, 0.048)
-    const barEWGeo = new THREE.BoxGeometry(0.048, 0.032, 8.2)
-    const cornerStudGeo = new THREE.CylinderGeometry(0.048, 0.048, 0.038, 20)
-    instanceGeos.push(barNSGeo, barEWGeo, cornerStudGeo)
+    // Flush metallic inner inlay border around the 8×8 playing field
+    const barNSGeo = new THREE.BoxGeometry(8.3, 0.028, 0.048)
+    const barEWGeo = new THREE.BoxGeometry(0.048, 0.028, 8.2)
+    const cornerStudGeo = new THREE.CylinderGeometry(0.048, 0.048, 0.032, 20)
+    // Crisp outer shoulder bevel fillet framing the stepped cabinet top
+    const outerFilletNSGeo = new THREE.BoxGeometry(9.38, 0.022, 0.028)
+    const outerFilletEWGeo = new THREE.BoxGeometry(0.028, 0.022, 9.38)
+    instanceGeos.push(
+      barNSGeo,
+      barEWGeo,
+      cornerStudGeo,
+      outerFilletNSGeo,
+      outerFilletEWGeo
+    )
     for (const zPos of [4.13, -4.13]) {
       const m = new THREE.Mesh(barNSGeo, inlayMat)
-      m.position.set(0, -0.055, zPos)
+      m.position.set(0, -0.014, zPos)
       scene.add(m)
     }
     for (const xPos of [4.13, -4.13]) {
       const m = new THREE.Mesh(barEWGeo, inlayMat)
-      m.position.set(xPos, -0.055, 0)
+      m.position.set(xPos, -0.014, 0)
       scene.add(m)
     }
     for (const xPos of [4.13, -4.13]) {
       for (const zPos of [4.13, -4.13]) {
         const stud = new THREE.Mesh(cornerStudGeo, inlayMat)
-        stud.position.set(xPos, -0.053, zPos)
+        stud.position.set(xPos, -0.012, zPos)
         scene.add(stud)
       }
     }
+    for (const zPos of [4.68, -4.68]) {
+      const f = new THREE.Mesh(outerFilletNSGeo, inlayMat)
+      f.position.set(0, -0.068, zPos)
+      scene.add(f)
+    }
+    for (const xPos of [4.68, -4.68]) {
+      const f = new THREE.Mesh(outerFilletEWGeo, inlayMat)
+      f.position.set(xPos, -0.068, 0)
+      scene.add(f)
+    }
+
+    // Grounded ambient-occlusion contact shadow directly under the lower cabinet
+    const aoShadowTex = createCabinetAoShadowTexture()
+    if (aoShadowTex) {
+      const aoGeo = new THREE.PlaneGeometry(11.4, 11.4)
+      const aoMat = new THREE.MeshBasicMaterial({
+        map: aoShadowTex,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false,
+      })
+      const aoPlane = new THREE.Mesh(aoGeo, aoMat)
+      aoPlane.rotation.x = -Math.PI / 2
+      aoPlane.position.y = -0.415
+      scene.add(aoPlane)
+      instanceGeos.push(aoGeo)
+      instanceMats.push(aoMat)
+    }
 
     const shadowGeo = new THREE.PlaneGeometry(22, 22)
-    const shadowMat = new THREE.ShadowMaterial({ opacity: 0.38 })
+    const shadowMat = new THREE.ShadowMaterial({ opacity: 0.36 })
     const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat)
     shadowPlane.rotation.x = -Math.PI / 2
     shadowPlane.position.y = -0.42
@@ -632,6 +1006,24 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     instanceGeos.push(hoverGeo)
     instanceMats.push(hoverMat)
 
+    // Subtle warm-gold pedestal halo ring sliding beneath selected/hovered interactive piece
+    const pieceHaloGeo = new THREE.RingGeometry(0.32, 0.39, 32)
+    const pieceHaloMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#fde68a'),
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    })
+    const pieceHaloMesh = new THREE.Mesh(pieceHaloGeo, pieceHaloMat)
+    pieceHaloMesh.rotation.x = -Math.PI / 2
+    pieceHaloMesh.position.y = 0.016
+    pieceHaloMesh.visible = false
+    scene.add(pieceHaloMesh)
+    instanceGeos.push(pieceHaloGeo)
+    instanceMats.push(pieceHaloMat)
+
+    const particleSpriteTex = createSoftParticleTexture()
+
     const skinMaterials = createDualSkinMaterials(
       resolvedWhiteSkin,
       resolvedBlackSkin,
@@ -646,9 +1038,16 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       hemiLight,
       keyLight,
       fillLight,
+      selectionRimLight,
+      pieceHaloMesh,
+      pieceHaloMat,
       starsPoints: null,
+      particleSpriteTex,
+      moodParticles: null,
       frameMat,
+      frameTexture: null,
       inlayMat,
+      aoShadowTex,
       tiles,
       tileMats: null,
       tileTextures: [],
@@ -673,6 +1072,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     const raycaster = new THREE.Raycaster()
     const pointerNdc = new THREE.Vector2()
     let hoverDirty = false
+    let hoveredInteractiveSq: Square | null = null
     let downX = 0
     let downY = 0
     let pointerActive = false
@@ -701,6 +1101,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     const onPointerLeave = () => {
       pointerActive = false
       hoverDirty = false
+      hoveredInteractiveSq = null
       hoverMesh.visible = false
       renderer.domElement.style.cursor = 'default'
     }
@@ -755,16 +1156,28 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     resizeObserver?.observe(container)
 
     let rafId = 0
-    const reduceMotion = prefersReducedMotion()
+    let prevFrameMs = performance.now()
+    const rimColorSelected = new THREE.Color('#fde68a')
+    const rimColorHover = new THREE.Color('#fff4d6')
 
     const renderFrame = (nowMs: number) => {
       rafId = window.requestAnimationFrame(renderFrame)
-      if (document.hidden) return
+      if (document.hidden) {
+        prevFrameMs = nowMs
+        return
+      }
 
-      // Smooth spherical camera update driven exclusively by the Dedicated Rotate Pad / Presets
+      const frameDt = Math.min(0.05, Math.max(0.001, (nowMs - prevFrameMs) * 0.001))
+      prevFrameMs = nowMs
+
+      // Smooth spherical camera update (gentle 850ms mount intro glide, then crisp interactive lerp)
       const cur = orbitCurrentRef.current
       const tgt = orbitTargetRef.current
-      const lerpAmt = reduceMotion ? 1 : 0.22
+      const lerpAmt = reduceMotion
+        ? 1
+        : nowMs < introUntilMsRef.current
+          ? 0.085
+          : 0.22
       cur.yawOffset += (tgt.yawOffset - cur.yawOffset) * lerpAmt
       cur.polar += (tgt.polar - cur.polar) * lerpAmt
       cur.zoom += (tgt.zoom - cur.zoom) * lerpAmt
@@ -782,32 +1195,88 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
           hoverMesh.visible = true
           const owner = pieceOwnersRef.current.get(hoveredSq)
           const hasSelected = Boolean(selectedSquareRef.current)
+          const isOwnPiece = interactiveRef.current && owner === turnRef.current
+          hoveredInteractiveSq = isOwnPiece ? hoveredSq : null
           renderer.domElement.style.cursor =
             interactiveRef.current &&
             (owner === turnRef.current || hasSelected)
               ? 'pointer'
               : 'default'
         } else {
+          hoveredInteractiveSq = null
           hoverMesh.visible = false
           renderer.domElement.style.cursor = 'default'
         }
       }
 
-      // Active piece move arc tweens
+      // Warm rim light & pedestal halo smoothly tracking selected or hovered interactive piece
+      const activeAccentSq = selectedSquareRef.current ?? hoveredInteractiveSq
+      const isSelectedAccent = Boolean(selectedSquareRef.current)
+      if (activeAccentSq) {
+        const { x, z } = squareToWorld(activeAccentSq)
+        const targetIntensity = isSelectedAccent ? 2.2 : 1.1
+        const targetHaloOpacity = isSelectedAccent ? 0.56 : 0.34
+        const lightLerp = reduceMotion ? 1 : 0.24
+        selectionRimLight.color.copy(isSelectedAccent ? rimColorSelected : rimColorHover)
+        selectionRimLight.position.x += (x - selectionRimLight.position.x) * lightLerp
+        selectionRimLight.position.y += (1.35 - selectionRimLight.position.y) * lightLerp
+        selectionRimLight.position.z += (z + 0.45 - selectionRimLight.position.z) * lightLerp
+        selectionRimLight.intensity += (targetIntensity - selectionRimLight.intensity) * lightLerp
+
+        pieceHaloMesh.visible = true
+        pieceHaloMesh.position.x += (x - pieceHaloMesh.position.x) * lightLerp
+        pieceHaloMesh.position.z += (z - pieceHaloMesh.position.z) * lightLerp
+        pieceHaloMat.opacity += (targetHaloOpacity - pieceHaloMat.opacity) * lightLerp
+      } else {
+        const decayLerp = reduceMotion ? 1 : 0.2
+        selectionRimLight.intensity += (0 - selectionRimLight.intensity) * decayLerp
+        pieceHaloMat.opacity += (0 - pieceHaloMat.opacity) * decayLerp
+        if (pieceHaloMat.opacity < 0.01) {
+          pieceHaloMat.opacity = 0
+          pieceHaloMesh.visible = false
+        }
+      }
+
+      // Active piece move arc tweens with physical ease-out landing bounce & subtle glide tilt
       const activeTweenSquares = new Set<THREE.Group>()
       if (handles.tweens.length > 0) {
         const remaining: ActiveTween[] = []
+        const arcFrac = 0.76
         for (const tw of handles.tweens) {
           const raw = (nowMs - tw.startMs) / tw.durationMs
           if (raw >= 1) {
             tw.group.position.set(tw.toX, 0, tw.toZ)
-          } else {
-            const t = 1 - Math.pow(1 - raw, 3)
+            tw.group.rotation.set(0, tw.baseRotY, 0)
+            tw.group.scale.set(1, 1, 1)
+          } else if (raw < arcFrac) {
+            const u = Math.max(0, raw / arcFrac)
+            const t = 1 - Math.pow(1 - u, 3)
+            const dx = tw.toX - tw.fromX
+            const dz = tw.toZ - tw.fromZ
+            const dist = Math.hypot(dx, dz)
+            const arcH = Math.min(0.55, 0.28 + dist * 0.045)
+            const sinArc = Math.sin(u * Math.PI)
             tw.group.position.set(
-              tw.fromX + (tw.toX - tw.fromX) * t,
-              Math.sin(t * Math.PI) * 0.38,
-              tw.fromZ + (tw.toZ - tw.fromZ) * t
+              tw.fromX + dx * t,
+              sinArc * arcH,
+              tw.fromZ + dz * t
             )
+            const tiltZ = -sinArc * Math.max(-0.09, Math.min(0.09, dx * 0.035))
+            const tiltX = sinArc * Math.max(-0.09, Math.min(0.09, dz * 0.035))
+            tw.group.rotation.set(tiltX, tw.baseRotY, tiltZ)
+            tw.group.scale.set(1, 1, 1)
+            activeTweenSquares.add(tw.group)
+            remaining.push(tw)
+          } else {
+            const b = (raw - arcFrac) / (1 - arcFrac)
+            const bounceWave = Math.sin(b * Math.PI)
+            const damp = 1 - b
+            const bounceY = Math.abs(bounceWave) * 0.038 * damp
+            const scaleY = 1 - bounceWave * 0.045 * damp
+            const scaleXZ = 1 + bounceWave * 0.022 * damp
+            tw.group.position.set(tw.toX, bounceY, tw.toZ)
+            tw.group.rotation.set(0, tw.baseRotY, 0)
+            tw.group.scale.set(scaleXZ, scaleY, scaleXZ)
             activeTweenSquares.add(tw.group)
             remaining.push(tw)
           }
@@ -862,7 +1331,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
         handles.effects = remainingFx
       }
 
-      // Ambient ghost bobbing, VFX pulses, and cosmic star dome rotation
+      // Ambient ghost bobbing, VFX pulses, cosmic star dome rotation & 3D mood particles
       if (!reduceMotion) {
         const sec = nowMs * 0.001
         for (const p of handles.pulses) {
@@ -875,6 +1344,9 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
         }
         if (handles.starsPoints) {
           handles.starsPoints.rotation.y += 0.00018
+        }
+        if (handles.moodParticles) {
+          stepMoodParticles(handles.moodParticles, frameDt, sec)
         }
       }
 
@@ -907,6 +1379,24 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       }
       for (const tex of handles.tileTextures) tex.dispose()
       for (const tex of handles.coordTextures) tex.dispose()
+      if (handles.frameTexture) {
+        handles.frameTexture.dispose()
+        handles.frameTexture = null
+      }
+      if (handles.aoShadowTex) {
+        handles.aoShadowTex.dispose()
+        handles.aoShadowTex = null
+      }
+      if (handles.particleSpriteTex) {
+        handles.particleSpriteTex.dispose()
+        handles.particleSpriteTex = null
+      }
+      if (handles.moodParticles) {
+        scene.remove(handles.moodParticles.points)
+        handles.moodParticles.geo.dispose()
+        handles.moodParticles.mat.dispose()
+        handles.moodParticles = null
+      }
 
       if (handles.starsPoints) {
         scene.remove(handles.starsPoints)
@@ -995,20 +1485,69 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     }
   }, [activeEnvId])
 
+  // Sync single-draw-call 3D floating mood particles with active ambient mood & visuals toggle
+  useEffect(() => {
+    const handles = sceneRef.current
+    if (!handles) return
+
+    if (handles.moodParticles) {
+      handles.scene.remove(handles.moodParticles.points)
+      handles.moodParticles.geo.dispose()
+      handles.moodParticles.mat.dispose()
+      handles.moodParticles = null
+    }
+
+    if (
+      !ambientVisualsEnabled ||
+      activeAmbientMood === 'off' ||
+      prefersReducedMotion()
+    ) {
+      return
+    }
+
+    const isMobile =
+      typeof window !== 'undefined' &&
+      (window.innerWidth < 768 || (navigator.hardwareConcurrency ?? 8) <= 4)
+    const nextParticles = buildMoodParticles(
+      activeAmbientMood,
+      handles.particleSpriteTex,
+      isMobile
+    )
+    if (nextParticles) {
+      handles.scene.add(nextParticles.points)
+      handles.moodParticles = nextParticles
+    }
+  }, [activeAmbientMood, ambientVisualsEnabled, webglUnsupported])
+
   // Update board theme surfaces, frame/inlay colors, coordinates, and camera fit live
   useEffect(() => {
     const handles = sceneRef.current
     if (!handles) return
 
     const theme = getBoardTheme(boardThemeId)
-    handles.frameMat.color.set(theme.frameHex)
+    if (handles.frameTexture) {
+      handles.frameTexture.dispose()
+      handles.frameTexture = null
+    }
+    const nextFrameTex = createSurfaceTexture(theme.surface, theme.frameHex, 7)
+    if (nextFrameTex) {
+      handles.frameTexture = nextFrameTex
+      handles.frameMat.map = nextFrameTex
+      handles.frameMat.color.set('#ffffff')
+    } else {
+      handles.frameMat.map = null
+      handles.frameMat.color.set(theme.frameHex)
+    }
+    handles.frameMat.needsUpdate = true
+
     const fallbackInlay = new THREE.Color(theme.frameHex).lerp(
       new THREE.Color('#ffffff'),
-      0.22
+      0.26
     )
     handles.inlayMat.color.copy(
       theme.inlayHex ? new THREE.Color(theme.inlayHex) : fallbackInlay
     )
+    handles.inlayMat.envMapIntensity = handles.envIntensity * 1.35
 
     // Rebuild dual-variant surface textures & tile materials cleanly
     if (handles.tileMats) {
@@ -1196,8 +1735,9 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
           fromZ: fromPos.z,
           toX: x,
           toZ: z,
+          baseRotY: group.rotation.y,
           startMs: now,
-          durationMs: 220,
+          durationMs: 280,
         })
       } else {
         group.position.set(x, 0, z)
@@ -1496,6 +2036,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     next: CameraOrbitState,
     preset: 'classic' | 'top' | 'angled' | 'custom'
   ) => {
+    introUntilMsRef.current = 0
     orbitTargetRef.current = { ...next }
     setOrbitUi({ ...next })
     setOrbitPreset(preset)
@@ -1528,6 +2069,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
 
   const handlePadPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault()
+    introUntilMsRef.current = 0
     e.currentTarget.setPointerCapture(e.pointerId)
     padDragRef.current = {
       pointerId: e.pointerId,

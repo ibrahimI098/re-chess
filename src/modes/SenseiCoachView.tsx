@@ -1,18 +1,21 @@
 import { Chess } from 'chess.js'
 import {
   AlertTriangle,
-  Brain,
   CheckCircle2,
   Compass,
   FlaskConical,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { CharacterPortrait } from '../components/CharacterPortrait'
 import { DualBoardArena } from '../components/DualBoardArena'
+import { getCharacter, pickCharacterLine } from '../data/characters'
 import { generateBlueprint } from '../engine/blueprintGenerator'
 import {
   analyzePositionForSensei,
+  computePositionHarmony,
   type SenseiDiagnostic,
 } from '../engine/senseiAnalyzer'
 import type {
@@ -31,8 +34,14 @@ interface SenseiCoachViewProps {
   onChangeViewMode: (mode: BoardViewMode) => void
   ghostOverlayDefault: boolean
   onToggleGhostDefault: (val: boolean) => void
-  onPuzzleSolved: (reward: number) => void
+  onPuzzleSolved: (
+    reward: number,
+    meta?: { stars?: number; rewinds?: number }
+  ) => void
   playerDisplayName?: string
+  architectTitle?: string
+  onRecordPersonalBest?: (key: string, moves: number, elapsedMs: number) => boolean
+  onFlowStreak?: (streak: number) => void
 }
 
 const FLAWED_DEMO_FEN = 'r1bqkbnr/pppp1ppp/2n5/4N3/8/6P1/PPPP3P/RNBQKB1R w KQkq - 0 4'
@@ -67,6 +76,9 @@ export function SenseiCoachView({
   onToggleGhostDefault,
   onPuzzleSolved,
   playerDisplayName,
+  architectTitle,
+  onRecordPersonalBest,
+  onFlowStreak,
 }: SenseiCoachViewProps) {
   const [seedIndex, setSeedIndex] = useState(1)
   const [studyPlies, setStudyPlies] = useState<4 | 6 | 8>(6)
@@ -75,7 +87,9 @@ export function SenseiCoachView({
   const [liveChess, setLiveChess] = useState<Chess>(() => new Chess())
   const [liveSan, setLiveSan] = useState<string[]>([])
   const [solvedSeeds, setSolvedSeeds] = useState<string[]>(loadSolvedSenseiSeeds)
+  const [newPbKey, setNewPbKey] = useState<string | null>(null)
 
+  const masterKenji = getCharacter('master-kenji')
   const studySeed = `sensei-${studyPlies}-${studyMode}-${seedIndex}`
   const alreadyClaimed = solvedSeeds.includes(studySeed)
 
@@ -86,7 +100,7 @@ export function SenseiCoachView({
         plyCount: studyPlies,
         targetMode: studyMode,
         forgiving: true,
-        subtitle: 'Sensei Coach Mode — Zero hand-holding, pure strategic awareness',
+        subtitle: 'Master Kenji — Calm strategic awareness, zero hand-holding',
       }),
     [studySeed, studyPlies, studyMode]
   )
@@ -97,6 +111,8 @@ export function SenseiCoachView({
     () => analyzePositionForSensei(liveChess, targetChess, liveSan),
     [liveChess, targetChess, liveSan]
   )
+
+  const harmony = useMemo(() => computePositionHarmony(liveChess), [liveChess])
 
   const leadDiagnostic = useMemo(() => {
     const priority: Record<SenseiDiagnostic['severity'], number> = {
@@ -112,16 +128,90 @@ export function SenseiCoachView({
     (d) => d.severity === 'danger' || d.severity === 'flaw'
   ).length
 
+  const kenjiExpression =
+    harmony.score >= 82
+      ? 'cheering'
+      : harmony.score >= 64
+        ? 'impressed'
+        : 'neutral'
+
+  const harmonyToneClass =
+    harmony.score >= 82
+      ? 'from-emerald-400 to-[#a3d160]'
+      : harmony.score >= 64
+        ? 'from-[#81b64c] to-amber-300'
+        : harmony.score >= 45
+          ? 'from-amber-400 to-orange-400'
+          : 'from-rose-500 to-amber-400'
+
+  const harmonyBadgeClass =
+    harmony.score >= 82
+      ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+      : harmony.score >= 64
+        ? 'bg-[#81b64c]/15 border-[#81b64c]/45 text-[#d9f99d]'
+        : harmony.score >= 45
+          ? 'bg-amber-500/15 border-amber-400/45 text-amber-200'
+          : 'bg-rose-500/15 border-rose-400/45 text-rose-200'
+
+  const kenjiQuote =
+    alertCount > 0
+      ? pickCharacterLine(masterKenji, 'onCloseCall', `${studySeed}-${liveSan.length}`)
+      : liveSan.length > 0
+        ? pickCharacterLine(masterKenji, 'onFlowStreak', `${studySeed}-${liveSan.length}`)
+        : masterKenji.intro
+
   const diagnosticPanel = (
     <div className="rc-card p-4 space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-sm font-extrabold text-white">
-          <Brain className="w-4 h-4 text-[#81b64c]" />
-          Sensei Strategic Diagnostics
+      {/* Master Kenji Header */}
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <CharacterPortrait
+            characterId="master-kenji"
+            expression={kenjiExpression}
+            size="sm"
+          />
+          <div className="min-w-0">
+            <div className="text-sm font-extrabold text-white truncate">
+              Master Kenji&apos;s Notes
+            </div>
+            <p className="text-[11px] text-stone-400 italic truncate">
+              “{kenjiQuote}”
+            </p>
+          </div>
         </div>
-        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-[#21201d] text-stone-300 border border-[#3d3b38]">
-          No Specific Moves Revealed
+        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-[#21201d] text-stone-300 border border-[#3d3b38] shrink-0">
+          No Moves Spoiled
         </span>
+      </div>
+
+      {/* Live Position Harmony Meter */}
+      <div
+        data-testid="sensei-harmony-meter"
+        className="rounded-xl p-3 bg-[#21201d] border border-[#3d3b38] space-y-2"
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-extrabold text-white">
+            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+            Position Harmony
+          </span>
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${harmonyBadgeClass}`}
+            >
+              {harmony.label}
+            </span>
+            <span className="font-mono tabular-nums font-extrabold text-white text-xs">
+              {harmony.score}%
+            </span>
+          </div>
+        </div>
+        <div className="h-2 rounded-full bg-[#302e2b] overflow-hidden">
+          <div
+            className={`h-full rounded-full bg-gradient-to-r transition-all duration-300 ${harmonyToneClass}`}
+            style={{ width: `${Math.max(4, Math.min(100, harmony.score))}%` }}
+          />
+        </div>
+        <p className="text-[11px] text-stone-400 leading-snug">{harmony.summary}</p>
       </div>
 
       <div className="space-y-2" data-testid="sensei-diagnostics-list">
@@ -158,16 +248,18 @@ export function SenseiCoachView({
   return (
     <div className="space-y-2.5">
       <div className="rc-card px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
-            <Brain className="w-4 h-4" />
-          </div>
-          <div>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <CharacterPortrait
+            characterId="master-kenji"
+            expression={kenjiExpression}
+            size="sm"
+          />
+          <div className="min-w-0">
             <h2 className="text-sm font-extrabold text-white">
-              Sensei Coach · Real-Time Strategic Diagnosis
+              Master Kenji · Calm Strategic Coaching
             </h2>
             <p className="text-[11px] text-stone-400">
-              Zero hand-holding — warns when pieces hang or your King shield weakens.
+              Pure intuition training — warns gently when pieces hang or your King shelter weakens.
             </p>
           </div>
         </div>
@@ -188,7 +280,7 @@ export function SenseiCoachView({
                     : 'text-stone-300 hover:bg-[#2a2825]'
                 }`}
               >
-                {p} ply
+                {p} Moves
               </button>
             ))}
           </div>
@@ -220,12 +312,13 @@ export function SenseiCoachView({
 
           <button
             type="button"
-            title="Optional demo position to preview Sensei danger warnings"
+            data-testid="sensei-tricky-demo-btn"
+            title="Inspect a tricky position to see Master Kenji's danger guidance in action"
             onClick={() => setCustomFen(FLAWED_DEMO_FEN)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-xs font-semibold cursor-pointer"
           >
             <FlaskConical className="w-3.5 h-3.5" />
-            Load Flawed Position Demo
+            Try a Tricky Position
           </button>
           <button
             type="button"
@@ -236,12 +329,12 @@ export function SenseiCoachView({
             className="chess-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg text-xs cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            New Sensei Study
+            New Study
           </button>
         </div>
       </div>
 
-      {/* Explicit Diagnostic Demo Mode Banner */}
+      {/* Warm Tricky-Position Practice Banner */}
       {customFen && (
         <div
           data-testid="sensei-demo-banner"
@@ -251,9 +344,9 @@ export function SenseiCoachView({
             <FlaskConical className="w-4 h-4 text-amber-300 shrink-0" />
             <span>
               <strong className="text-amber-200">
-                Diagnostic Demo Mode — Inspecting Flawed Position:
+                Practice Study — Spotting Vulnerable Pieces:
               </strong>{' '}
-              This sample board showcases Sensei danger warnings and does not match the blueprint target.
+              Watch how Master Kenji&apos;s Position Harmony rises as you rescue exposed pieces and shelter your King.
             </span>
           </div>
           <button
@@ -261,12 +354,12 @@ export function SenseiCoachView({
             onClick={() => setCustomFen(null)}
             className="px-3 py-1.5 min-h-[38px] rounded-lg bg-amber-400 text-stone-950 font-extrabold text-xs hover:bg-amber-300 transition cursor-pointer shrink-0"
           >
-            Exit Demo &amp; Return to Puzzle
+            Return to Study Board
           </button>
         </div>
       )}
 
-      {/* Compact Mobile Diagnostic Summary Pill (< lg) */}
+      {/* Compact Mobile Summary Pill (< lg) */}
       {leadDiagnostic && (
         <div
           data-testid="sensei-mobile-summary"
@@ -280,8 +373,8 @@ export function SenseiCoachView({
                   : 'bg-[#81b64c]/15 border-[#81b64c]/50 text-stone-100'
           }`}
         >
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 font-bold">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 font-bold">
               {leadDiagnostic.severity === 'danger' ? (
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
               ) : leadDiagnostic.severity === 'flaw' ? (
@@ -291,17 +384,22 @@ export function SenseiCoachView({
               ) : (
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>Sensei: {leadDiagnostic.title}</span>
+              <span>Master Kenji: {leadDiagnostic.title}</span>
             </div>
-            <p className="text-[11px] opacity-90 mt-0.5 leading-snug">
+            <p className="text-[11px] opacity-90 leading-snug">
               {leadDiagnostic.message}
             </p>
           </div>
-          {alertCount > 0 && (
-            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-black/25 shrink-0">
-              {alertCount} alert{alertCount === 1 ? '' : 's'}
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <span className="text-[10px] font-mono tabular-nums font-bold px-2 py-0.5 rounded-full bg-black/25">
+              {harmony.score}% Harmony
             </span>
-          )}
+            {alertCount > 0 && (
+              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-black/25">
+                {alertCount} note{alertCount === 1 ? '' : 's'}
+              </span>
+            )}
+          </div>
         </div>
       )}
 
@@ -317,8 +415,11 @@ export function SenseiCoachView({
         coinReward={alreadyClaimed ? 0 : 90}
         modeLabel="Sensei Coach"
         playerDisplayName={playerDisplayName}
+        architectTitle={architectTitle}
+        isNewPersonalBest={newPbKey === studySeed}
+        onFlowStreak={onFlowStreak}
         extraSolveBadge={
-          alreadyClaimed ? 'Practice Re-solve (Study Already Claimed)' : 'Pure Strategic Mastery!'
+          alreadyClaimed ? 'Practice Re-solve (Study Already Claimed)' : 'Pure Strategic Harmony!'
         }
         hideHandHoldingHints={true}
         extraRightPanel={diagnosticPanel}
@@ -327,19 +428,26 @@ export function SenseiCoachView({
           setLiveChess(chess)
           setLiveSan(san)
         }}
-        onSolved={() => {
+        onSolved={(stats) => {
+          const isPb =
+            onRecordPersonalBest?.(
+              `sensei-${studySeed}`,
+              stats.moves,
+              stats.elapsedMs
+            ) ?? false
+          setNewPbKey(isPb ? studySeed : null)
           if (alreadyClaimed) return
           const next = [...solvedSeeds, studySeed]
           setSolvedSeeds(next)
           saveSolvedSenseiSeeds(next)
-          onPuzzleSolved(90)
+          onPuzzleSolved(90, { stars: stats.stars, rewinds: stats.rewinds })
         }}
         showPlayNextButton={true}
         onPlayNext={() => {
           setCustomFen(null)
           setSeedIndex((n) => n + 1)
         }}
-        playNextLabel="Next Sensei Blueprint"
+        playNextLabel="Next Sensei Study"
       />
     </div>
   )

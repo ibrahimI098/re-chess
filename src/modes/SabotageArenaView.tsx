@@ -3,14 +3,16 @@ import { fireConfetti, clearConfetti } from '../utils/celebration'
 import {
   AlertTriangle,
   ArrowUpDown,
-  Bot,
+  BookOpen,
+  Check,
   Clock,
   Eye,
   EyeOff,
-  FlaskConical,
+  Flame,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Swords,
   Trophy,
   Users,
@@ -18,9 +20,17 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
+import { CapturedPiecesStrip } from '../components/CapturedPiecesStrip'
+import { CharacterPortrait } from '../components/CharacterPortrait'
 import { ChessBoardView } from '../components/ChessBoardView'
+import { ChessPieceSvg } from '../components/pieces/ChessPieceSvg'
 import { ViewModeToggle } from '../components/ViewModeToggle'
-import { PIECE_SKINS, getBoardTheme, getPieceSkin } from '../config/cosmetics'
+import { PIECE_SKINS } from '../config/cosmetics'
+import {
+  getCharacter,
+  pickCharacterLine,
+  type CharacterExpression,
+} from '../data/characters'
 import { generateSymmetricSabotageTargets } from '../engine/blueprintGenerator'
 import { chooseSabotageBotMove, getPieceMovementGuide } from '../engine/hintAndBot'
 import {
@@ -38,9 +48,11 @@ import type {
   PieceSkinId,
   SabotageMatchOutcome,
   SideSabotageState,
+  TargetCellSpec,
   TargetMode,
   VfxId,
 } from '../types/game'
+import { haptics } from '../utils/haptics'
 
 interface SabotageArenaViewProps {
   skinId: PieceSkinId
@@ -59,7 +71,24 @@ interface ObstructionLogItem {
   message: string
 }
 
+interface ClashBannerState {
+  id: string
+  victim: Color
+  penalty: number
+  headline: string
+  detail: string
+}
+
 const MAX_SABOTAGE_TURNS = 80
+
+const PIECE_NAMES: Record<PieceSymbol, string> = {
+  p: 'Pawn',
+  n: 'Knight',
+  b: 'Bishop',
+  r: 'Rook',
+  q: 'Queen',
+  k: 'King',
+}
 
 const SABOTAGE_BOT_SKINS: PieceSkinId[] = [
   'molten-lava',
@@ -69,6 +98,50 @@ const SABOTAGE_BOT_SKINS: PieceSkinId[] = [
   'glacier',
   'rosewood',
 ]
+
+function TargetSpecChip({
+  spec,
+  sideColor,
+  matched,
+  pieceSkinId,
+}: {
+  spec: TargetCellSpec
+  sideColor: Color
+  matched: boolean
+  pieceSkinId: PieceSkinId
+}) {
+  const chipColor = spec.color ?? sideColor
+  const label = spec.piece
+    ? `${PIECE_NAMES[spec.piece]} on ${spec.square}`
+    : `Any piece on ${spec.square}`
+
+  return (
+    <span
+      title={label}
+      aria-label={`${label}${matched ? ' (locked)' : ''}`}
+      className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-md border transition-colors ${
+        matched
+          ? 'bg-[#81b64c]/20 text-[#a3d160] border-[#81b64c]/65'
+          : 'bg-[#1a1917] text-stone-200 border-[#3d3b38]'
+      }`}
+    >
+      {spec.piece ? (
+        <span className="w-3.5 h-3.5 inline-flex items-center justify-center shrink-0">
+          <ChessPieceSvg
+            piece={spec.piece}
+            color={chipColor}
+            skinId={pieceSkinId}
+            className="w-full h-full"
+          />
+        </span>
+      ) : (
+        <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
+      )}
+      <span className="font-mono tracking-tight">{spec.square}</span>
+      {matched && <Check className="w-2.5 h-2.5 text-[#a3d160] shrink-0" />}
+    </span>
+  )
+}
 
 export function SabotageArenaView({
   skinId,
@@ -80,13 +153,15 @@ export function SabotageArenaView({
   onToggleGhostDefault,
   onMatchWon,
 }: SabotageArenaViewProps) {
+  const vesper = useMemo(() => getCharacter('vesper'), [])
+
   const [opponentType, setOpponentType] = useState<'bot' | 'hotseat'>('bot')
   const [hotseatBlackSkin, setHotseatBlackSkin] = useState<PieceSkinId>('molten-lava')
   const [targetMode, setTargetMode] = useState<TargetMode>('spotlight')
   const [seedCounter, setSeedCounter] = useState(1)
   const [showGhostOverlay, setShowGhostOverlay] = useState<boolean>(ghostOverlayDefault)
   const [sabotageOrientation, setSabotageOrientation] = useState<Color>('w')
-  const [labOpen, setLabOpen] = useState(false)
+  const [rulesDrawerOpen, setRulesDrawerOpen] = useState(false)
   const [usedAssist, setUsedAssist] = useState(false)
 
   const [fen, setFen] = useState<string>(() => new Chess().fen())
@@ -94,9 +169,13 @@ export function SabotageArenaView({
   const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null)
   const [selectedPiece, setSelectedPiece] = useState<PieceSymbol | null>(null)
   const [nudge, setNudge] = useState<string | null>(
-    'You are White (bottom). Click a White piece to build your targets while blocking Black!'
+    'You play White at the bottom. Build your pattern while disrupting your rival’s squares!'
   )
   const [hintSquares, setHintSquares] = useState<{ from: Square; to: Square } | null>(null)
+  const [whiteFlowStreak, setWhiteFlowStreak] = useState(0)
+  const [clashBanner, setClashBanner] = useState<ClashBannerState | null>(null)
+  const [vesperQuote, setVesperQuote] = useState<string>(() => vesper.intro)
+  const [vesperExpression, setVesperExpression] = useState<CharacterExpression>('neutral')
 
   const initialTargets = useMemo(
     () => generateSymmetricSabotageTargets(`sab-${seedCounter}`, targetMode),
@@ -112,12 +191,29 @@ export function SabotageArenaView({
   const [obstructionLogs, setObstructionLogs] = useState<ObstructionLogItem[]>([])
   const [outcome, setOutcome] = useState<SabotageMatchOutcome | null>(null)
   const botTimerRef = useRef<number | null>(null)
+  const clashTimerRef = useRef<number | null>(null)
 
   const isRankedMatch = opponentType === 'bot' && !usedAssist
+
+  const triggerClashBanner = (banner: ClashBannerState) => {
+    if (clashTimerRef.current) window.clearTimeout(clashTimerRef.current)
+    setClashBanner(banner)
+    clashTimerRef.current = window.setTimeout(() => {
+      setClashBanner(null)
+    }, 4400)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (botTimerRef.current) window.clearTimeout(botTimerRef.current)
+      if (clashTimerRef.current) window.clearTimeout(clashTimerRef.current)
+    }
+  }, [])
 
   const startFreshMatch = (nextSeed: number, mode: TargetMode) => {
     clearConfetti()
     if (botTimerRef.current) window.clearTimeout(botTimerRef.current)
+    if (clashTimerRef.current) window.clearTimeout(clashTimerRef.current)
     const fresh = generateSymmetricSabotageTargets(`sab-${nextSeed}`, mode)
     const freshChess = new Chess()
     setFen(freshChess.fen())
@@ -126,7 +222,11 @@ export function SabotageArenaView({
     setHintSquares(null)
     setOutcome(null)
     setUsedAssist(false)
+    setWhiteFlowStreak(0)
+    setClashBanner(null)
     setObstructionLogs([])
+    setVesperQuote(vesper.intro)
+    setVesperExpression('neutral')
     setWhiteState(recalculateSidePoints(freshChess, createInitialSideState('w', fresh.whiteSpecs), mode))
     setBlackState(recalculateSidePoints(freshChess, createInitialSideState('b', fresh.blackSpecs), mode))
     setNudge(
@@ -197,13 +297,14 @@ export function SabotageArenaView({
     let nextWhite = prevWhite
     let nextBlack = prevBlack
     const newLogs: ObstructionLogItem[] = []
+    let latestClash: ClashBannerState | null = null
 
     const wFeas = checkTargetFeasibility(baseChess, targetMode, nextWhite.targetSpecs, undefined, 'w')
     if (!wFeas.feasible) {
       const nextRerolls = nextWhite.rerollCount + 1
       const addedPenalty = calculateRerollPenalty(nextRerolls)
       const rolledSpecs = rerollDynamicTarget(baseChess, 'w', targetMode, nextTurnCount + nextRerolls)
-      const msg = `White obstructed (${wFeas.reason ?? 'target impossible'})! -${addedPenalty} pts penalty → Variation #${nextWhite.variationIndex + 1} generated.`
+      const msg = `White obstructed (${wFeas.reason ?? 'target impossible'})! -${addedPenalty} pts penalty → Pattern #${nextWhite.variationIndex + 1} dealt.`
       nextWhite = {
         ...nextWhite,
         targetSpecs: rolledSpecs,
@@ -213,6 +314,13 @@ export function SabotageArenaView({
         rerollHistory: [msg, ...nextWhite.rerollHistory],
       }
       newLogs.push({ id: `w-${Date.now()}-${nextTurnCount}`, color: 'w', message: msg })
+      latestClash = {
+        id: `clash-w-${Date.now()}-${nextTurnCount}`,
+        victim: 'w',
+        penalty: addedPenalty,
+        headline: `SABOTAGED! -${addedPenalty} pts · New Pattern!`,
+        detail: `White lost a required piece (${wFeas.reason ?? 'pattern broken'}) and received Pattern #${nextWhite.variationIndex}.`,
+      }
     }
 
     const bFeas = checkTargetFeasibility(baseChess, targetMode, nextBlack.targetSpecs, undefined, 'b')
@@ -220,7 +328,8 @@ export function SabotageArenaView({
       const nextRerolls = nextBlack.rerollCount + 1
       const addedPenalty = calculateRerollPenalty(nextRerolls)
       const rolledSpecs = rerollDynamicTarget(baseChess, 'b', targetMode, nextTurnCount + nextRerolls * 7)
-      const msg = `Black obstructed (${bFeas.reason ?? 'target impossible'})! -${addedPenalty} pts penalty → Variation #${nextBlack.variationIndex + 1} generated.`
+      const blackLabel = opponentType === 'bot' ? vesper.name : 'Black'
+      const msg = `${blackLabel} obstructed (${bFeas.reason ?? 'target impossible'})! -${addedPenalty} pts penalty → Pattern #${nextBlack.variationIndex + 1} dealt.`
       nextBlack = {
         ...nextBlack,
         targetSpecs: rolledSpecs,
@@ -230,17 +339,29 @@ export function SabotageArenaView({
         rerollHistory: [msg, ...nextBlack.rerollHistory],
       }
       newLogs.push({ id: `b-${Date.now()}-${nextTurnCount}`, color: 'b', message: msg })
+      latestClash = {
+        id: `clash-b-${Date.now()}-${nextTurnCount}`,
+        victim: 'b',
+        penalty: addedPenalty,
+        headline: `SABOTAGED! -${addedPenalty} pts · New Pattern!`,
+        detail: `${blackLabel}’s pattern cracked (${bFeas.reason ?? 'target blocked'}) and rerolled to Pattern #${nextBlack.variationIndex}!`,
+      }
     }
 
     nextWhite = recalculateSidePoints(baseChess, nextWhite, targetMode)
     nextBlack = recalculateSidePoints(baseChess, nextBlack, targetMode)
 
-    const targetLockedIn =
-      newLogs.length === 0 &&
-      (nextWhite.matchedCount > prevWhite.matchedCount ||
-        nextBlack.matchedCount > prevBlack.matchedCount)
+    const whiteLockedNew = newLogs.length === 0 && nextWhite.matchedCount > prevWhite.matchedCount
+    const blackLockedNew = newLogs.length === 0 && nextBlack.matchedCount > prevBlack.matchedCount
+    const targetLockedIn = whiteLockedNew || blackLockedNew
     const isCastle = moved.flags.includes('k') || moved.flags.includes('q')
     const isPromotion = Boolean(moved.promotion)
+
+    let nextStreak = whiteFlowStreak
+    if (moved.color === 'w') {
+      nextStreak = whiteLockedNew ? whiteFlowStreak + 1 : 0
+      setWhiteFlowStreak(nextStreak)
+    }
 
     setFen(baseChess.fen())
     setTurnCount(nextTurnCount)
@@ -250,6 +371,9 @@ export function SabotageArenaView({
     setBlackState(nextBlack)
     if (newLogs.length > 0) {
       setObstructionLogs((prev) => [...newLogs, ...prev].slice(0, 8))
+    }
+    if (latestClash) {
+      triggerClashBanner(latestClash)
     }
 
     const matchRes = resolveMatchOutcome({
@@ -267,11 +391,18 @@ export function SabotageArenaView({
       const rankedVictoryEligible = opponentType === 'bot' && !effectiveUsedAssist
 
       if (matchRes.winner === 'draw') {
+        setVesperExpression('impressed')
+        setVesperQuote(pickCharacterLine(vesper, 'onCloseCall', nextTurnCount + seedCounter))
         soundEffects.playUiClick()
       } else if (opponentType === 'bot' && matchRes.winner === 'b') {
+        setVesperExpression('cheering')
+        setVesperQuote(pickCharacterLine(vesper, 'onDefeat', nextTurnCount + seedCounter))
         soundEffects.playDefeat()
       } else {
+        setVesperExpression('impressed')
+        setVesperQuote(pickCharacterLine(vesper, 'onVictory', nextTurnCount + seedCounter))
         soundEffects.playVictory()
+        haptics.victory()
         fireConfetti({ particleCount: 70, spread: 75, y: 0.6 })
         if (rankedVictoryEligible && matchRes.winner === 'w') {
           onMatchWon(120)
@@ -280,25 +411,53 @@ export function SabotageArenaView({
       return
     }
 
+    // Reactive Vesper banter on obstruction clashes, clean locks, or close duels
+    if (latestClash?.victim === 'w') {
+      setVesperExpression('cheering')
+      setVesperQuote(pickCharacterLine(vesper, 'onRivalCounter', nextTurnCount + nextWhite.rerollCount))
+    } else if (latestClash?.victim === 'b') {
+      setVesperExpression('impressed')
+      setVesperQuote(pickCharacterLine(vesper, 'onFlowStreak', nextTurnCount + nextBlack.rerollCount))
+    } else if (whiteLockedNew) {
+      setVesperExpression('impressed')
+      setVesperQuote(pickCharacterLine(vesper, 'onFlowStreak', nextTurnCount + nextWhite.matchedCount))
+    } else if (
+      nextTurnCount >= 6 &&
+      (Math.abs(nextWhite.netPoints - nextBlack.netPoints) <= 150 || nextTurnCount >= 65)
+    ) {
+      setVesperExpression('neutral')
+      setVesperQuote(pickCharacterLine(vesper, 'onCloseCall', nextTurnCount))
+    } else if (blackLockedNew) {
+      setVesperExpression('cheering')
+      setVesperQuote(pickCharacterLine(vesper, 'onRivalCounter', nextTurnCount + nextBlack.matchedCount))
+    }
+
     if (newLogs.length > 0) {
       soundEffects.playObstructionWarning()
+      haptics.blocked()
     } else {
       if (baseChess.inCheck()) {
         soundEffects.playCheck()
+        haptics.capture()
       } else if (isPromotion) {
         soundEffects.playPromote()
+        haptics.lockIn(2)
       } else if (isCastle) {
         soundEffects.playCastle()
+        haptics.move()
       } else if (targetLockedIn) {
-        soundEffects.playSnapMatch()
+        soundEffects.playSnapMatch(Math.max(1, nextStreak))
+        haptics.lockIn(Math.max(1, nextStreak))
       } else if (moved.captured) {
-        soundEffects.playCapture()
+        soundEffects.playCapture(undefined, moved.piece)
+        haptics.capture()
       } else {
-        soundEffects.playMove()
+        soundEffects.playMove(undefined, moved.piece)
+        haptics.move()
       }
 
       if (targetLockedIn && (baseChess.inCheck() || isPromotion || isCastle)) {
-        soundEffects.playSnapMatch()
+        soundEffects.playSnapMatch(Math.max(1, nextStreak))
       }
     }
   }
@@ -360,7 +519,7 @@ export function SabotageArenaView({
     setObstructionLogs([])
     applyMoveAndEvaluate('c7', 'c4', undefined, demoChess, baseW, baseB, 5, true)
     setNudge(
-      'Demo Loaded: Black captured White’s required Bishop on c4! White took a -150 penalty (Net Points dropped!) and received Variation #2 automatically.'
+      'Rule Example: Black captured White’s required Bishop on c4! White took a -150 penalty and automatically received Pattern #2.'
     )
   }
 
@@ -400,16 +559,17 @@ export function SabotageArenaView({
     setBlackState(bState)
     setOutcome(null)
     setLastMove(null)
+    setClashBanner(null)
     setHintSquares({ from: 'd8', to: 'h4' })
     setObstructionLogs([
       {
         id: 'test-mate-log',
         color: 'b',
-        message: 'Checkmate-Points Test Ready: Black sits at -450 pts vs White +667 pts. Move Black Queen d8 → h4 to deliver Checkmate!',
+        message: 'Checkmate-on-Points Example: Black sits at -450 pts vs White +667 pts. Move Black Queen d8 → h4 to deliver Checkmate and see who wins on points!',
       },
     ])
     setNudge(
-      'Click the glowing Black Queen on d8 and move it to h4 (Checkmate!), or press "Deliver Checkmate" in the Playtest Lab.'
+      'Move the highlighted Black Queen from d8 to h4 (Checkmate!), or click "Deliver Checkmate" inside How Rules Work.'
     )
   }
 
@@ -436,20 +596,35 @@ export function SabotageArenaView({
   const botBeatPlayer = Boolean(outcome?.ended && opponentType === 'bot' && outcome.winner === 'b')
   const isDrawOutcome = Boolean(outcome?.ended && outcome.winner === 'draw')
 
+  const blackDisplayName = opponentType === 'bot' ? `${vesper.name} · ${vesper.title}` : 'Player 2 (Black)'
+  const blackShortName = opponentType === 'bot' ? vesper.name : 'Black'
+
+  // Live Tug-of-War Momentum calculation (White vs Black dominance percentage)
+  const netDelta = whiteState.netPoints - blackState.netPoints
+  const whiteMomentumPct = Math.max(10, Math.min(90, Math.round(50 + netDelta / 22)))
+  const blackMomentumPct = 100 - whiteMomentumPct
+
+  const topSide: Color = sabotageOrientation === 'w' ? 'b' : 'w'
+  const bottomSide: Color = sabotageOrientation
+
   const sidesConfig = [
     {
-      label: 'White Architect',
+      label: 'You (White)',
       shortLabel: 'White',
       state: whiteState,
       matchedSquares: whiteMatchedSquares,
+      pieceSkin: skinId,
       accent: 'sky' as const,
+      isVesper: false,
     },
     {
-      label: opponentType === 'bot' ? 'Black Sabotage Bot' : 'Black Architect',
-      shortLabel: opponentType === 'bot' ? 'Bot' : 'Black',
+      label: blackDisplayName,
+      shortLabel: blackShortName,
       state: blackState,
       matchedSquares: blackMatchedSquares,
+      pieceSkin: activeBlackSkinId,
       accent: 'fuchsia' as const,
+      isVesper: opponentType === 'bot',
     },
   ]
 
@@ -475,7 +650,7 @@ export function SabotageArenaView({
               >
                 {isRankedMatch ? (
                   <>
-                    <ShieldCheck className="w-3 h-3" /> Ranked vs Bot
+                    <ShieldCheck className="w-3 h-3" /> Ranked vs {vesper.name}
                   </>
                 ) : (
                   'Practice / Hotseat — Unranked'
@@ -490,7 +665,7 @@ export function SabotageArenaView({
               </span>
             </div>
             <p className="text-[11px] text-stone-400 hidden xl:block">
-              Symmetric formations — obstructions drop Net Points; Checkmate resolves on Points.
+              Mirrored targets on one shared board — break your rival’s pattern to deal escalating point penalties.
             </p>
           </div>
         </div>
@@ -501,14 +676,14 @@ export function SabotageArenaView({
           <button
             type="button"
             onClick={() => handleSelectOpponentType('bot')}
-            className={`inline-flex items-center justify-center gap-1 px-2.5 min-h-[40px] rounded-lg text-xs font-semibold border cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 min-h-[40px] rounded-lg text-xs font-semibold border cursor-pointer ${
               opponentType === 'bot'
                 ? 'bg-[#81b64c]/20 text-[#a3d160] border-[#81b64c]'
                 : 'bg-[#21201d] text-stone-300 border-[#3d3b38]'
             }`}
           >
-            <Bot className="w-3.5 h-3.5" />
-            vs Bot
+            <Flame className="w-3.5 h-3.5 text-rose-400" />
+            vs {vesper.name}
           </button>
           <button
             type="button"
@@ -551,7 +726,7 @@ export function SabotageArenaView({
             className="px-2.5 min-h-[40px] max-w-full rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-semibold text-stone-200"
           >
             <option value="spotlight">Spotlight Pieces</option>
-            <option value="lit-cells">Lit Cells</option>
+            <option value="lit-cells">Zone Targets</option>
           </select>
 
           <button
@@ -576,16 +751,17 @@ export function SabotageArenaView({
             type="button"
             onClick={() => {
               soundEffects.playUiClick()
-              setLabOpen((v) => !v)
+              setRulesDrawerOpen((v) => !v)
             }}
+            aria-expanded={rulesDrawerOpen}
             className={`inline-flex items-center justify-center gap-1 px-2.5 min-h-[40px] rounded-lg text-xs font-semibold border cursor-pointer ${
-              labOpen
+              rulesDrawerOpen
                 ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
-                : 'bg-[#21201d] text-stone-400 border-[#3d3b38] hover:text-stone-200'
+                : 'bg-[#21201d] text-stone-300 border-[#3d3b38] hover:text-white'
             }`}
           >
-            <FlaskConical className="w-3.5 h-3.5" />
-            Test Lab
+            <BookOpen className="w-3.5 h-3.5" />
+            How Rules Work
           </button>
 
           <button
@@ -602,52 +778,62 @@ export function SabotageArenaView({
         </div>
       </div>
 
-      {/* Collapsible Rule Test Lab (AI auto-mover & playtest fixtures strictly gated here so ranked stays fair) */}
-      {labOpen && (
-        <div className="rounded-xl bg-[#21201d] border border-[#3d3b38] px-3.5 py-2.5 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-bold text-stone-400 mr-1">
-            Rule Test Lab (Unranked):
-          </span>
-          <button
-            type="button"
-            onClick={handlePlayOneSmartMove}
-            disabled={Boolean(outcome?.ended)}
-            className="chess-btn-primary inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg disabled:opacity-40 text-xs cursor-pointer"
-          >
-            <Wand2 className="w-3.5 h-3.5" />
-            Play 1 Move ({chess.turn() === 'w' ? 'White' : 'Black'})
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSimulateObstructionReroll}
-            className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 text-xs font-semibold cursor-pointer"
-          >
-            <AlertTriangle className="w-3.5 h-3.5" />
-            Simulate Obstruction Re-Roll (Minus Pts)
-          </button>
-
-          <button
-            type="button"
-            onClick={handleLoadCheckmatePointsTest}
-            className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/40 text-xs font-semibold cursor-pointer"
-          >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            Load Checkmate-Points Test
-          </button>
-
-          {hintSquares?.from === 'd8' && hintSquares?.to === 'h4' && !outcome?.ended && (
+      {/* Collapsible How Rules Work Drawer (interactive rule walkthroughs strictly gated as Unranked) */}
+      {rulesDrawerOpen && (
+        <div
+          data-testid="sabotage-rules-drawer"
+          className="rounded-xl bg-[#21201d] border border-[#3d3b38] px-3.5 py-3 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-amber-200">
+              How 1v1 Sabotage Works (Interactive Examples · Unranked)
+            </span>
+            <span className="text-[11px] text-stone-400">
+              Break a rival’s required piece → escalating penalty (<strong className="text-rose-300">-150 → -300 → -450</strong>) &amp; fresh pattern. Highest Net Points wins!
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setUsedAssist(true)
-                applyMoveAndEvaluate('d8', 'h4', undefined, undefined, undefined, undefined, undefined, true)
-              }}
-              className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-rose-600 text-white font-bold text-xs shadow cursor-pointer animate-pulse"
+              onClick={handlePlayOneSmartMove}
+              disabled={Boolean(outcome?.ended)}
+              className="chess-btn-primary inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg disabled:opacity-40 text-xs cursor-pointer"
             >
-              Deliver Checkmate (Qh4#) &amp; Check Winner!
+              <Wand2 className="w-3.5 h-3.5" />
+              Watch 1 Smart Move ({chess.turn() === 'w' ? 'White' : 'Black'})
             </button>
-          )}
+
+            <button
+              type="button"
+              onClick={handleSimulateObstructionReroll}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 text-xs font-semibold cursor-pointer"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              See Obstruction Penalty Example
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLoadCheckmatePointsTest}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/40 text-xs font-semibold cursor-pointer"
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              See Checkmate-on-Points Example
+            </button>
+
+            {hintSquares?.from === 'd8' && hintSquares?.to === 'h4' && !outcome?.ended && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUsedAssist(true)
+                  applyMoveAndEvaluate('d8', 'h4', undefined, undefined, undefined, undefined, undefined, true)
+                }}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-rose-600 text-white font-bold text-xs shadow cursor-pointer animate-pulse"
+              >
+                Deliver Checkmate (Qh4#) &amp; Check Winner!
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -664,8 +850,12 @@ export function SabotageArenaView({
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              {botBeatPlayer ? (
-                <ShieldAlert className="w-6 h-6 text-rose-400 shrink-0" />
+              {opponentType === 'bot' ? (
+                <CharacterPortrait
+                  characterId="vesper"
+                  expression={botBeatPlayer ? 'cheering' : 'impressed'}
+                  size="md"
+                />
               ) : (
                 <Trophy
                   className={`w-6 h-6 shrink-0 ${isDrawOutcome ? 'text-stone-300' : 'text-amber-400'}`}
@@ -681,6 +871,11 @@ export function SabotageArenaView({
                       ? ' · Practice / Hotseat — Unranked (no Coins or Elo awarded).'
                       : ''}
                 </p>
+                {opponentType === 'bot' && (
+                  <p className="text-xs italic text-rose-200/90 mt-1">
+                    {vesper.name}: &ldquo;{vesperQuote}&rdquo;
+                  </p>
+                )}
               </div>
             </div>
             <button
@@ -699,12 +894,86 @@ export function SabotageArenaView({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div className="lg:col-span-8 flex flex-col items-center gap-2">
+          {/* Dramatic Clash Callout Banner on Obstruction Reroll */}
+          {clashBanner && (
+            <div
+              key={clashBanner.id}
+              data-testid="sabotage-clash-banner"
+              role="status"
+              className={`${boardSizeClass} rounded-xl px-3.5 py-2.5 border-2 shadow-lg flex items-center justify-between gap-3 animate-pulse ${
+                clashBanner.victim === 'w'
+                  ? 'bg-rose-950/80 border-rose-400 text-rose-100'
+                  : 'bg-amber-950/80 border-amber-400 text-amber-100'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Flame
+                  className={`w-5 h-5 shrink-0 ${
+                    clashBanner.victim === 'w' ? 'text-rose-300' : 'text-amber-300'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-black tracking-wide uppercase">
+                    {clashBanner.headline}
+                  </div>
+                  <div className="text-[11px] opacity-90 truncate">{clashBanner.detail}</div>
+                </div>
+              </div>
+              <span className="shrink-0 font-mono font-black text-xs px-2 py-0.5 rounded bg-black/35 border border-white/15">
+                -{clashBanner.penalty} pts
+              </span>
+            </div>
+          )}
+
+          {/* Tug-of-War Momentum Bar directly above the board */}
+          <div
+            data-testid="sabotage-momentum-bar"
+            className={`${boardSizeClass} rounded-xl bg-[#21201d] border border-[#3d3b38] px-3 py-2 space-y-1.5`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-bold">
+              <span className="text-sky-300 tabular-nums">
+                White · {whiteMomentumPct}%
+                <span className="hidden sm:inline ml-1.5 font-mono text-stone-300">
+                  ({whiteState.netPoints} pts)
+                </span>
+              </span>
+              <span className="text-[10px] uppercase tracking-wider font-extrabold text-stone-400">
+                {netDelta === 0
+                  ? 'Dead Even'
+                  : netDelta > 0
+                    ? `White +${netDelta}`
+                    : `${blackShortName} +${Math.abs(netDelta)}`}
+              </span>
+              <span className="text-rose-300 tabular-nums">
+                <span className="hidden sm:inline mr-1.5 font-mono text-stone-300">
+                  ({blackState.netPoints} pts)
+                </span>
+                {blackMomentumPct}% · {blackShortName}
+              </span>
+            </div>
+            <div className="relative h-2.5 w-full rounded-full overflow-hidden bg-[#161512] flex">
+              <div
+                className="h-full bg-gradient-to-r from-sky-500 via-sky-400 to-[#81b64c] transition-all duration-500 ease-out"
+                style={{ width: `${whiteMomentumPct}%` }}
+              />
+              <div
+                className="h-full bg-gradient-to-r from-rose-500 via-fuchsia-500 to-rose-600 transition-all duration-500 ease-out"
+                style={{ width: `${blackMomentumPct}%` }}
+              />
+              {/* Tug-of-War Spark Knot */}
+              <span
+                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.9)] transition-all duration-500"
+                style={{ left: `${whiteMomentumPct}%` }}
+              />
+            </div>
+          </div>
+
           {/* Compact Mobile Score & Target Summary (< lg) right above the board */}
           <div
             data-testid="sabotage-mobile-summary"
             className={`${boardSizeClass} lg:hidden grid grid-cols-2 gap-2`}
           >
-            {sidesConfig.map(({ shortLabel, state, matchedSquares, accent }) => {
+            {sidesConfig.map(({ shortLabel, state, matchedSquares, pieceSkin, accent }) => {
               const isTurn = chess.turn() === state.color && !outcome?.ended
               const negative = state.netPoints < 0
               return (
@@ -723,29 +992,23 @@ export function SabotageArenaView({
                       {shortLabel} ({state.matchedCount}/{state.totalTargets})
                     </span>
                     <span
-                      className={`font-mono font-extrabold ${
+                      className={`font-mono font-extrabold tabular-nums ${
                         negative ? 'text-rose-400' : 'text-[#a3d160]'
                       }`}
                     >
                       {state.netPoints} pts
                     </span>
                   </div>
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {state.targetSpecs.map((spec) => {
-                      const matched = matchedSquares.includes(spec.square)
-                      return (
-                        <span
-                          key={`mob-${state.color}-${spec.square}`}
-                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                            matched
-                              ? 'bg-[#81b64c]/20 text-[#a3d160] border-[#81b64c]/60'
-                              : 'bg-[#1a1917] text-stone-300 border-[#3d3b38]'
-                          }`}
-                        >
-                          {spec.piece ? spec.piece.toUpperCase() : 'ANY'}@{spec.square}
-                        </span>
-                      )
-                    })}
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {state.targetSpecs.map((spec) => (
+                      <TargetSpecChip
+                        key={`mob-${state.color}-${spec.square}`}
+                        spec={spec}
+                        sideColor={state.color}
+                        matched={matchedSquares.includes(spec.square)}
+                        pieceSkinId={pieceSkin}
+                      />
+                    ))}
                   </div>
                 </div>
               )
@@ -755,27 +1018,35 @@ export function SabotageArenaView({
           {/* Top Player Plate */}
           <div className={`${boardSizeClass} flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs`}>
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span
-                className={`w-3 h-3 rounded-sm border shrink-0 ${
-                  sabotageOrientation === 'w'
-                    ? 'bg-[#2f2d2a] border-stone-500'
-                    : 'bg-white border-stone-400'
-                }`}
+              {topSide === 'b' && opponentType === 'bot' ? (
+                <CharacterPortrait
+                  characterId="vesper"
+                  expression={vesperExpression}
+                  size="sm"
+                />
+              ) : (
+                <span
+                  className={`w-3 h-3 rounded-sm border shrink-0 ${
+                    topSide === 'b'
+                      ? 'bg-[#2f2d2a] border-stone-500'
+                      : 'bg-white border-stone-400'
+                  }`}
+                />
+              )}
+              <span className="font-bold text-stone-100 truncate">
+                {topSide === 'b' ? blackDisplayName : 'You (White)'}
+              </span>
+              <CapturedPiecesStrip
+                chess={chess}
+                side={topSide}
+                whiteSkinId={skinId}
+                blackSkinId={activeBlackSkinId}
               />
-              <span className="font-bold text-stone-200">
-                {sabotageOrientation === 'w'
-                  ? opponentType === 'bot'
-                    ? 'Black Sabotage Bot'
-                    : 'Black Architect (P2)'
-                  : 'White Architect (You)'}
-              </span>
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-fuchsia-500/15 border border-fuchsia-400/35 text-fuchsia-200">
-                Pieces: {getPieceSkin(sabotageOrientation === 'w' ? activeBlackSkinId : skinId).name}
-              </span>
             </div>
-            {chess.turn() === (sabotageOrientation === 'w' ? 'b' : 'w') && !outcome?.ended && (
-              <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-sky-600 text-white">
-                Active Turn
+            {chess.turn() === topSide && !outcome?.ended && (
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-sky-600/90 text-white">
+                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                {topSide === 'b' && opponentType === 'bot' ? `${vesper.name} Plotting…` : 'Turn'}
               </span>
             )}
           </div>
@@ -798,6 +1069,7 @@ export function SabotageArenaView({
             matchedSquares={combinedMatchedSquares}
             hintSquares={hintSquares}
             lastMove={lastMove}
+            flowStreak={whiteFlowStreak}
             onSelectPiece={(p) => setSelectedPiece(p)}
             onAttemptMove={(from, to, promo) => applyMoveAndEvaluate(from, to, promo)}
             onNudge={(msg) => setNudge(msg)}
@@ -807,24 +1079,30 @@ export function SabotageArenaView({
           {/* Bottom Player Plate */}
           <div className={`${boardSizeClass} flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs`}>
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span
-                className={`w-3 h-3 rounded-sm border shrink-0 ${
-                  sabotageOrientation === 'w'
-                    ? 'bg-white border-stone-400'
-                    : 'bg-[#2f2d2a] border-stone-500'
-                }`}
+              {bottomSide === 'b' && opponentType === 'bot' ? (
+                <CharacterPortrait
+                  characterId="vesper"
+                  expression={vesperExpression}
+                  size="sm"
+                />
+              ) : (
+                <span
+                  className={`w-3 h-3 rounded-sm border shrink-0 ${
+                    bottomSide === 'w'
+                      ? 'bg-white border-stone-400'
+                      : 'bg-[#2f2d2a] border-stone-500'
+                  }`}
+                />
+              )}
+              <span className="font-bold text-white truncate">
+                {bottomSide === 'w' ? 'You (White)' : blackDisplayName}
+              </span>
+              <CapturedPiecesStrip
+                chess={chess}
+                side={bottomSide}
+                whiteSkinId={skinId}
+                blackSkinId={activeBlackSkinId}
               />
-              <span className="font-bold text-white">
-                {sabotageOrientation === 'w'
-                  ? 'White Architect (You)'
-                  : opponentType === 'bot'
-                    ? 'Black Sabotage Bot'
-                    : 'Black Architect (P2)'}
-              </span>
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#81b64c]/15 border border-[#81b64c]/40 text-[#a3d160]">
-                Your Pieces: {getPieceSkin(sabotageOrientation === 'w' ? skinId : activeBlackSkinId).name} · Your Board:{' '}
-                {getBoardTheme(boardThemeId).name}
-              </span>
             </div>
             <div className="flex items-center gap-2">
               {chess.inCheck() && (
@@ -832,9 +1110,10 @@ export function SabotageArenaView({
                   IN CHECK
                 </span>
               )}
-              {chess.turn() === sabotageOrientation && !outcome?.ended && (
-                <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-[#81b64c] text-white">
-                  Active Turn
+              {chess.turn() === bottomSide && !outcome?.ended && (
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-[#81b64c] text-white">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                  Your Turn
                 </span>
               )}
             </div>
@@ -874,8 +1153,33 @@ export function SabotageArenaView({
         </div>
 
         <div className="lg:col-span-4 space-y-2.5">
+          {/* Vesper Rival Banter Card (when playing vs Vesper) */}
+          {opponentType === 'bot' && (
+            <div
+              data-testid="sabotage-vesper-card"
+              className="rounded-xl bg-[#302e2b] border border-rose-500/40 p-3 flex items-start gap-3"
+            >
+              <CharacterPortrait
+                characterId="vesper"
+                expression={vesperExpression}
+                size="md"
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-white">{vesper.name}</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-200 border border-rose-400/35">
+                    {vesper.title}
+                  </span>
+                </div>
+                <p className="text-xs text-stone-200 leading-relaxed italic">
+                  &ldquo;{vesperQuote}&rdquo;
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Live Scoreboard Cards docked in right sidebar */}
-          {sidesConfig.map(({ label, state, matchedSquares, accent }) => {
+          {sidesConfig.map(({ label, state, matchedSquares, pieceSkin, accent, isVesper }) => {
             const isTurn = chess.turn() === state.color && !outcome?.ended
             const negative = state.netPoints < 0
             return (
@@ -890,40 +1194,50 @@ export function SabotageArenaView({
                 }`}
               >
                 <div className="flex items-center justify-between mb-1.5">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-3 h-3 rounded-full border ${
-                        state.color === 'w'
-                          ? 'bg-white border-stone-400'
-                          : 'bg-[#21201d] border-stone-400'
-                      }`}
-                    />
-                    <span className="text-xs font-bold text-white">{label}</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {isVesper ? (
+                      <CharacterPortrait
+                        characterId="vesper"
+                        expression={vesperExpression}
+                        size="sm"
+                      />
+                    ) : (
+                      <span
+                        className={`w-3 h-3 rounded-full border shrink-0 ${
+                          state.color === 'w'
+                            ? 'bg-white border-stone-400'
+                            : 'bg-[#21201d] border-stone-400'
+                        }`}
+                      />
+                    )}
+                    <span className="text-xs font-bold text-white truncate">{label}</span>
                     {isTurn && (
-                      <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#81b64c] text-white">
+                      <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#81b64c] text-white shrink-0">
                         Turn
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] font-mono text-stone-400">
-                    Var #{state.variationIndex}
+                  <span className="text-[11px] font-mono text-stone-400 shrink-0">
+                    Pattern #{state.variationIndex}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
                   <div className="rounded-lg bg-[#21201d] px-2 py-1.5 border border-[#3d3b38]">
-                    <div className="text-[10px] text-stone-400">Prox</div>
-                    <div className="font-bold text-[#a3d160]">+{state.proximityPoints}</div>
+                    <div className="text-[10px] font-sans text-stone-400">Match</div>
+                    <div className="font-bold text-[#a3d160] tabular-nums">+{state.proximityPoints}</div>
                   </div>
                   <div className="rounded-lg bg-[#21201d] px-2 py-1.5 border border-[#3d3b38]">
-                    <div className="text-[10px] text-stone-400">Pen ({state.rerollCount})</div>
-                    <div className="font-bold text-rose-400">-{state.penaltyPoints}</div>
+                    <div className="text-[10px] font-sans text-stone-400">
+                      Penalties{state.rerollCount > 0 ? ` (${state.rerollCount})` : ''}
+                    </div>
+                    <div className="font-bold text-rose-400 tabular-nums">-{state.penaltyPoints}</div>
                   </div>
                   <div className="rounded-lg bg-[#21201d] px-2 py-1.5 border border-[#3d3b38]">
-                    <div className="text-[10px] text-stone-400">Net</div>
+                    <div className="text-[10px] font-sans text-stone-400">Net</div>
                     <div
                       data-testid={`net-points-${state.color}`}
-                      className={`font-extrabold ${
+                      className={`font-extrabold tabular-nums ${
                         negative ? 'text-rose-400' : 'text-white'
                       }`}
                     >
@@ -932,33 +1246,27 @@ export function SabotageArenaView({
                   </div>
                 </div>
 
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {state.targetSpecs.map((spec) => {
-                    const matched = matchedSquares.includes(spec.square)
-                    return (
-                      <span
-                        key={`${state.color}-${spec.square}`}
-                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                          matched
-                            ? 'bg-[#81b64c]/20 text-[#a3d160] border-[#81b64c]/60'
-                            : 'bg-[#21201d] text-stone-300 border-[#3d3b38]'
-                        }`}
-                      >
-                        {spec.piece ? spec.piece.toUpperCase() : 'ANY'}@{spec.square}
-                      </span>
-                    )
-                  })}
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {state.targetSpecs.map((spec) => (
+                    <TargetSpecChip
+                      key={`${state.color}-${spec.square}`}
+                      spec={spec}
+                      sideColor={state.color}
+                      matched={matchedSquares.includes(spec.square)}
+                      pieceSkinId={pieceSkin}
+                    />
+                  ))}
                 </div>
               </div>
             )
           })}
 
           <div className="rc-card p-3.5 space-y-2">
-            <h3 className="text-xs font-bold text-white">Obstruction &amp; Re-Roll Feed</h3>
+            <h3 className="text-xs font-bold text-white">Sabotage Clash Feed</h3>
             {obstructionLogs.length === 0 ? (
               <p className="text-xs text-stone-400 leading-relaxed">
-                Whenever you block or capture a required piece, your opponent loses escalating points (
-                <code className="text-rose-300">-150 → -300</code>) and receives a new variation.
+                Block or capture a rival’s required piece to hit them with escalating penalties (
+                <code className="text-rose-300">-150 → -300</code>) and deal them a brand-new pattern.
               </p>
             ) : (
               <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
@@ -979,9 +1287,9 @@ export function SabotageArenaView({
           </div>
 
           <div className="rc-card p-3 text-xs text-stone-300 space-y-1">
-            <div className="font-bold text-white">Universal Checkmate &amp; Turn Limit Rule</div>
+            <div className="font-bold text-white">Checkmate &amp; Turn Limit Rule</div>
             <p className="text-stone-400 leading-relaxed">
-              Checkmate or reaching <strong>Turn {MAX_SABOTAGE_TURNS}</strong> ends the board immediately and crowns whoever holds higher{' '}
+              Checkmate or reaching <strong>Turn {MAX_SABOTAGE_TURNS}</strong> ends the duel immediately and crowns whoever holds higher{' '}
               <strong>Net Points</strong>!
             </p>
           </div>

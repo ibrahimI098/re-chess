@@ -14,6 +14,7 @@ import {
   Map,
   RotateCcw,
   Search,
+  Shield,
   ShoppingBag,
   Sparkles,
   Swords,
@@ -23,10 +24,12 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ambientSoundscapes } from './audio/ambientSoundscapes'
+import { ambientSoundscapes, type CozyPreset } from './audio/ambientSoundscapes'
 import { soundEffects } from './audio/soundEffects'
+import { AmbientAtmosphereCanvas } from './components/AmbientAtmosphereCanvas'
 import { AudioMoodDrawer } from './components/AudioMoodDrawer'
 import { CosmeticsContext } from './components/CosmeticsContext'
+import { DailyQuestsCard } from './components/DailyQuestsCard'
 import { MiniOnboardingBoard } from './components/MiniOnboardingBoard'
 import { ThemePicker } from './components/ThemePicker'
 import {
@@ -35,6 +38,8 @@ import {
   PIECE_SKINS,
   VFX_EFFECTS,
 } from './config/cosmetics'
+import { getEquippedTitleLabel } from './config/stamps'
+import { getUiTheme } from './config/uiThemes'
 import { AcademyView } from './modes/AcademyView'
 import { AccountAndRankingView } from './modes/AccountAndRankingView'
 import { CoopArenaView } from './modes/CoopArenaView'
@@ -110,9 +115,37 @@ const NAV_GROUPS: Array<{ title: string; items: NavItemConfig[] }> = [
 const NAV_ITEMS: NavItemConfig[] = NAV_GROUPS.flatMap((g) => g.items)
 const PRIMARY_MOBILE_TABS = new Set<AppTab>(['hub', 'story', 'daily', 'quick-play'])
 
+const TAB_SUBTITLES: Record<AppTab, string> = {
+  hub: 'Your cozy tabletop desk for sculpting real chess masterpieces',
+  story: 'Eight historical worlds & handcrafted rivals at your own pace',
+  'quick-play': 'Instant master openings with chainable flow-streak rewards',
+  daily: 'Three fresh global blueprints every 24 hours · stamp your passport',
+  academy: 'Warm interactive lessons from your very first knight hop',
+  sensei: 'Calm strategic harmony guidance without move spoilers',
+  detective: 'Forensic chess mysteries with witness clues & blindfold cases',
+  sabotage: 'Playful tug-of-war duels where disruption shifts the score',
+  race: 'Zero-luck identical blueprints against pace-matched sprinters',
+  coop: 'Side-by-side teamwork with mentor pings or silent telepathy',
+  royale: 'Four elimination rounds under rising board pressure',
+  leaderboards: 'Studio standings, daily speed tables & mentor karma hall',
+  creator: 'Sculpt custom positions and share playable puzzle links',
+  account: 'Architect Passport stamps, verified chess ratings & saves',
+  store: 'Curated wood, marble, lighting & VFX sets with live preview',
+}
+
+function getTimeOfDayGreeting(): string {
+  const hour = new Date().getHours()
+  if (hour >= 5 && hour < 12) return 'Good morning'
+  if (hour >= 12 && hour < 17) return 'Good afternoon'
+  if (hour >= 17 && hour < 22) return 'Good evening'
+  return 'Quiet night'
+}
+
 export function App() {
   const {
     profile,
+    lastStreakShieldSaved,
+    dismissStreakShieldNotice,
     applyAuthProfile,
     updateDisplayName,
     setCompetitiveElo,
@@ -132,12 +165,18 @@ export function App() {
     recordRaceWin,
     recordCoopCompleted,
     recordTournamentWin,
+    recordPersonalBest,
+    recordFlowStreak,
+    claimDailyQuest,
+    equipTitle,
     unlockAndEquipSkin,
     unlockAndEquipBoard,
     unlockAndEquipVfx,
     unlockAndEquipEnvironment,
     toggleSound,
     setAmbientMood,
+    setAmbientVisualsEnabled,
+    setHapticsEnabled,
     setSfxVolume,
     setAmbientVolume,
     setAutoMatchMood,
@@ -258,9 +297,29 @@ export function App() {
   }
 
   const isSecondaryModeActive = !PRIMARY_MOBILE_TABS.has(activeTab)
+  const activeUiTheme = getUiTheme(profile.uiTheme)
+  const equippedTitleLabel = getEquippedTitleLabel(profile)
+  const timeGreeting = getTimeOfDayGreeting()
+
+  const handleApplyCozyPreset = (preset: CozyPreset) => {
+    soundEffects.unlockAudio()
+    ambientSoundscapes.unlockAudio()
+    setAmbientMood(preset.moodId)
+    setUiTheme(preset.uiThemeId)
+    if (profile.unlockedEnvironments.includes(preset.environmentId)) {
+      unlockAndEquipEnvironment(preset.environmentId, 0)
+    }
+  }
 
   return (
     <div className="min-h-screen chess-studio-bg text-stone-100 flex flex-col lg:flex-row">
+      {/* Feather-light living ambient atmosphere behind interactive surfaces */}
+      <AmbientAtmosphereCanvas
+        mood={profile.ambientMood ?? 'off'}
+        enabled={profile.ambientVisualsEnabled ?? true}
+        themeMode={activeUiTheme.mode}
+      />
+
       {/* Desktop Left Sidebar Rail */}
       <aside className="hidden lg:flex lg:w-60 lg:flex-col lg:fixed lg:inset-y-0 bg-[#1b1a18] border-r border-[#3d3b38] z-40">
         <div className="p-4 border-b border-[#302e2b]">
@@ -277,7 +336,7 @@ export function App() {
                 Re:Chess
               </div>
               <div className="text-[11px] text-[#a3d160] font-semibold mt-0.5">
-                Chess.com Studio Edition
+                Tactile Chess Puzzle Studio
               </div>
             </div>
           </button>
@@ -309,7 +368,7 @@ export function App() {
                       {label}
                     </span>
                     {computedBadge && (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#a3d160]">
+                      <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-[#81b64c]/20 text-[#a3d160]">
                         {computedBadge}
                       </span>
                     )}
@@ -329,12 +388,14 @@ export function App() {
           >
             <div className="flex items-center justify-between">
               <span className="text-stone-400 truncate pr-1">{profile.displayName}</span>
-              <span className="font-mono font-extrabold text-[#a3d160]">
+              <span className="font-mono font-extrabold tabular-nums text-[#a3d160]">
                 {profile.competitiveElo}
               </span>
             </div>
             <div className="flex items-center justify-between text-[11px] text-stone-400">
-              <span>Story: {storyElo} ({storyRank})</span>
+              <span className="truncate">
+                {equippedTitleLabel ? `★ ${equippedTitleLabel}` : `Story: ${storyElo} (${storyRank})`}
+              </span>
             </div>
           </button>
 
@@ -357,7 +418,7 @@ export function App() {
       </aside>
 
       {/* Main Content Shell */}
-      <div className="flex-1 lg:pl-60 flex flex-col min-w-0">
+      <div className="relative z-10 flex-1 lg:pl-60 flex flex-col min-w-0">
         {/* Compact Single-Row Top Bar */}
         <header className="sticky top-0 z-[45] border-b border-[#3d3b38]">
           <div
@@ -383,7 +444,7 @@ export function App() {
                 {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
               </span>
               <span className="text-stone-600">·</span>
-              <span className="truncate">Authentic Openings, Strategies &amp; Cloud Rankings</span>
+              <span className="truncate">{TAB_SUBTITLES[activeTab]}</span>
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -398,11 +459,16 @@ export function App() {
                 ambientVolume={profile.ambientVolume ?? 0.45}
                 muted={profile.soundMuted}
                 autoMatchMood={Boolean(profile.autoMatchMood)}
+                ambientVisualsEnabled={profile.ambientVisualsEnabled ?? true}
+                hapticsEnabled={profile.hapticsEnabled ?? true}
                 onSelectMood={setAmbientMood}
                 onChangeSfxVolume={setSfxVolume}
                 onChangeAmbientVolume={setAmbientVolume}
                 onToggleMute={toggleSound}
                 onToggleAutoMatch={() => setAutoMatchMood(!profile.autoMatchMood)}
+                onToggleAmbientVisuals={setAmbientVisualsEnabled}
+                onToggleHaptics={setHapticsEnabled}
+                onApplyCozyPreset={handleApplyCozyPreset}
               />
 
               <button
@@ -452,7 +518,45 @@ export function App() {
         </header>
 
         <main className="flex-1 max-w-[1400px] w-full mx-auto px-3 sm:px-4 pt-3.5 pb-28 lg:pb-6">
-          <CosmeticsContext.Provider value={{ environmentId: profile.equippedEnvironment }}>
+          <CosmeticsContext.Provider
+            value={{
+              environmentId: profile.equippedEnvironment,
+              ambientMood: profile.ambientMood ?? 'off',
+              ambientVisualsEnabled: profile.ambientVisualsEnabled ?? true,
+            }}
+          >
+          {/* Warm Streak Shield Auto-Save Notice */}
+          {lastStreakShieldSaved && (
+            <div
+              data-testid="streak-shield-banner"
+              role="status"
+              className="mb-3 rc-card px-3.5 py-2.5 border-sky-400/50 bg-sky-500/12 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 text-xs text-sky-100">
+                <Shield className="w-4 h-4 text-sky-300 shrink-0" />
+                <span>
+                  <strong className="text-white">Streak Shield Activated!</strong> Your Streak
+                  Shield kept your{' '}
+                  <strong className="tabular-nums text-sky-200">
+                    {profile.dailyStreak}-day
+                  </strong>{' '}
+                  streak safe.
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss streak shield notice"
+                onClick={() => {
+                  soundEffects.playUiClick()
+                  dismissStreakShieldNotice()
+                }}
+                className="p-1 rounded-lg text-sky-200 hover:text-white hover:bg-sky-500/20 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {activeTab === 'hub' && (
             <div className="space-y-5">
               {/* 10-Second Interactive First-Time Onboarding Hook */}
@@ -482,10 +586,22 @@ export function App() {
                 <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
                   <div className="max-w-2xl space-y-2.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#81b64c]/15 border border-[#81b64c]/40 text-[#a3d160] text-xs font-bold">
+                      <div
+                        data-testid="home-greeting-pill"
+                        className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#81b64c]/15 border border-[#81b64c]/40 text-[#a3d160] text-xs font-bold"
+                      >
                         <Sparkles className="w-3.5 h-3.5" />
-                        Welcome back, {profile.displayName} · 2D &amp; Real 3D Chess Studio
+                        {timeGreeting}, {profile.displayName}
                       </div>
+                      {equippedTitleLabel && (
+                        <span
+                          data-testid="home-equipped-title"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[11px] font-extrabold"
+                        >
+                          <Award className="w-3 h-3 text-amber-300" />
+                          {equippedTitleLabel}
+                        </span>
+                      )}
                       {!showIntroWidget && (
                         <button
                           type="button"
@@ -501,13 +617,16 @@ export function App() {
                       )}
                     </div>
                     <h1 className="text-2xl sm:text-4xl font-black tracking-tight text-white">
-                      Relax, explore, and sculpt <span className="text-[#a3d160]">real chess masterpieces</span>.
+                      Relax, explore, and sculpt{' '}
+                      <span className="font-editorial text-[#a3d160]">
+                        real chess masterpieces
+                      </span>
+                      .
                     </h1>
                     <p className="text-sm text-stone-300 leading-relaxed">
-                      Zero chess memorization needed — pick a stage at your own pace, switch freely between{' '}
-                      <strong className="text-white">crisp 2D</strong> and{' '}
-                      <strong className="text-white">sculpted Staunton 3D</strong>, or team up in{' '}
-                      <strong className="text-white">2P Co-op, Parallel Race, &amp; 32-Player Royale</strong>.
+                      {profile.dailyStreak > 0
+                        ? `Your ${profile.dailyStreak}-day streak is glowing — pick a calm atmosphere, play in crisp 2D or sculpted Staunton 3D, and move at your own rhythm.`
+                        : 'Zero chess memorization needed — pick a cozy atmosphere, play in crisp 2D or sculpted Staunton 3D, or team up with friends at your own pace.'}
                     </p>
 
                     <div className="pt-2 flex flex-wrap gap-2.5">
@@ -558,7 +677,7 @@ export function App() {
                       className="text-left rounded-xl p-3 bg-[#21201d] border border-[#3d3b38] hover:border-[#81b64c] transition cursor-pointer"
                     >
                       <div className="text-[11px] font-semibold text-stone-400">Story Stars</div>
-                      <div className="text-lg font-black text-white font-mono mt-0.5">
+                      <div className="text-lg font-black text-white font-mono tabular-nums mt-0.5">
                         {totalStoryStars} <span className="text-xs text-[#a3d160]">★</span>
                       </div>
                       <div className="text-[10px] text-stone-400 truncate">{storyRank}</div>
@@ -569,10 +688,10 @@ export function App() {
                       className="text-left rounded-xl p-3 bg-[#21201d] border border-[#3d3b38] hover:border-[#81b64c] transition cursor-pointer"
                     >
                       <div className="text-[11px] font-semibold text-stone-400">Competitive Elo</div>
-                      <div className="text-lg font-black text-[#a3d160] font-mono mt-0.5">
+                      <div className="text-lg font-black text-[#a3d160] font-mono tabular-nums mt-0.5">
                         {profile.competitiveElo}
                       </div>
-                      <div className="text-[10px] text-stone-400 truncate">
+                      <div className="text-[10px] text-stone-400 truncate tabular-nums">
                         {profile.puzzlesSolved} boards solved
                       </div>
                     </button>
@@ -582,10 +701,10 @@ export function App() {
                       className="text-left rounded-xl p-3 bg-[#21201d] border border-[#3d3b38] hover:border-[#81b64c] transition cursor-pointer"
                     >
                       <div className="text-[11px] font-semibold text-stone-400">Daily Streak</div>
-                      <div className="text-lg font-black text-white font-mono mt-0.5">
+                      <div className="text-lg font-black text-white font-mono tabular-nums mt-0.5">
                         {profile.dailyStreak}d
                       </div>
-                      <div className="text-[10px] text-stone-400">
+                      <div className="text-[10px] text-stone-400 tabular-nums">
                         {solvedDailyTodayCount === 3
                           ? '3/3 Daily ✓'
                           : `${solvedDailyTodayCount}/3 Daily today`}
@@ -597,16 +716,25 @@ export function App() {
                       className="text-left rounded-xl p-3 bg-[#21201d] border border-[#3d3b38] hover:border-[#81b64c] transition cursor-pointer"
                     >
                       <div className="text-[11px] font-semibold text-stone-400">Workshop</div>
-                      <div className="text-lg font-black text-amber-300 font-mono mt-0.5">
+                      <div className="text-lg font-black text-amber-300 font-mono tabular-nums mt-0.5">
                         {profile.coins}c
                       </div>
-                      <div className="text-[10px] text-stone-400">
+                      <div className="text-[10px] text-stone-400 tabular-nums">
                         {profile.unlockedSkins.length + profile.unlockedBoards.length} items owned
                       </div>
                     </button>
                   </div>
                 </div>
               </div>
+
+              {/* Cozy 3-Goal Daily Quests Strip */}
+              <DailyQuestsCard
+                dailyQuestState={profile.dailyQuestState}
+                dateStr={todayLocalKey}
+                streakFreezes={profile.streakFreezes ?? 0}
+                onClaimQuest={(questId) => claimDailyQuest(questId, todayLocalKey)}
+                onNavigate={navigateTo}
+              />
 
               {/* Researched 6-Palette Interface Theme Switcher */}
               <ThemePicker
@@ -623,122 +751,155 @@ export function App() {
                 }}
               />
 
-              {/* Complete 14-Mode Studio Directory */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {/* Airy 3-Section Cozy Studio Mode Shelf */}
+              <div className="space-y-5">
                 {[
                   {
-                    tab: 'story' as AppTab,
-                    icon: Map,
-                    color: 'text-[#a3d160]',
-                    title: 'Story Campaign (240)',
-                    desc: 'Choose White or Black across 8 historical worlds from Beginner to Grandmaster.',
+                    sectionTitle: 'Solo Craft',
+                    sectionSubtitle: 'Unhurried puzzles, historical worlds & daily rituals',
+                    gridClass: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3',
+                    cards: [
+                      {
+                        tab: 'story' as AppTab,
+                        icon: Map,
+                        color: 'text-[#a3d160]',
+                        title: 'Story Campaign (240)',
+                        desc: 'Play White or Black across 8 historical worlds and handcrafted rivals.',
+                      },
+                      {
+                        tab: 'quick-play' as AppTab,
+                        icon: Sparkles,
+                        color: 'text-emerald-400',
+                        title: 'Quick Play Studio',
+                        desc: 'Instant real-chess openings across 5 tiers with chainable flow streaks.',
+                      },
+                      {
+                        tab: 'daily' as AppTab,
+                        icon: Calendar,
+                        color: 'text-amber-400',
+                        title: 'Daily Blueprints',
+                        desc: '3 fresh global puzzles every 24h with a 3-Stamp Passport & Streak Shields.',
+                      },
+                    ],
                   },
                   {
-                    tab: 'quick-play' as AppTab,
-                    icon: Sparkles,
-                    color: 'text-emerald-400',
-                    title: 'Quick Play Studio',
-                    desc: 'Instant real-chess openings across 4 depths, 3 target rules, and Ghost Race links.',
+                    sectionTitle: 'Learn & Mystery',
+                    sectionSubtitle: 'Friendly coaching, strategic harmony & noir forensics',
+                    gridClass: 'grid-cols-1 sm:grid-cols-3',
+                    cards: [
+                      {
+                        tab: 'academy' as AppTab,
+                        icon: GraduationCap,
+                        color: 'text-sky-400',
+                        title: 'Zero-to-Chess Academy',
+                        desc: '8 friendly interactive lessons with Coach Clara from knight hops to castling.',
+                      },
+                      {
+                        tab: 'sensei' as AppTab,
+                        icon: Brain,
+                        color: 'text-amber-300',
+                        title: 'Sensei Strategic Coach',
+                        desc: 'Master Kenji guides your Position Harmony without ever spoiling moves.',
+                      },
+                      {
+                        tab: 'detective' as AppTab,
+                        icon: Search,
+                        color: 'text-cyan-400',
+                        title: 'Crime Scene Detective',
+                        desc: '10 noir dossiers with witness clues, capture counts & mystery blindfold.',
+                      },
+                    ],
                   },
                   {
-                    tab: 'daily' as AppTab,
-                    icon: Calendar,
-                    color: 'text-amber-400',
-                    title: 'Daily Blueprints',
-                    desc: '3 fresh global puzzles every 24h with live daily standings & streak rewards.',
+                    sectionTitle: 'Compete & Create',
+                    sectionSubtitle: 'Playful head-to-head arenas, co-op, custom shelves & workshop',
+                    gridClass: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4',
+                    cards: [
+                      {
+                        tab: 'sabotage' as AppTab,
+                        icon: Swords,
+                        color: 'text-rose-400',
+                        title: '1v1 Sabotage Arena',
+                        desc: 'Disrupt your rival’s blueprint for tug-of-war swings; checkmate settles on points!',
+                      },
+                      {
+                        tab: 'race' as AppTab,
+                        icon: Flag,
+                        color: 'text-sky-400',
+                        title: '1v1 Parallel Race',
+                        desc: '0%-luck identical blueprints in Blitz Speed or Efficiency Golf vs rivals.',
+                      },
+                      {
+                        tab: 'coop' as AppTab,
+                        icon: Users,
+                        color: 'text-emerald-400',
+                        title: '2P Co-op (Mentor & Silent)',
+                        desc: 'Team up with Aria & Sam via guidance arrows or pure Silent Telepathy.',
+                      },
+                      {
+                        tab: 'royale' as AppTab,
+                        icon: Crown,
+                        color: 'text-amber-400',
+                        title: '32-Player Royale Cup',
+                        desc: 'Survive progressive elimination cutoffs round-by-round to claim the podium.',
+                      },
+                      {
+                        tab: 'creator' as AppTab,
+                        icon: Hammer,
+                        color: 'text-fuchsia-400',
+                        title: 'Creator Studio & Shelf',
+                        desc: 'Sculpt custom 2D/3D blueprints, test-play live & share playable links.',
+                      },
+                      {
+                        tab: 'leaderboards' as AppTab,
+                        icon: Trophy,
+                        color: 'text-amber-300',
+                        title: 'Global Leaderboards',
+                        desc: 'Top-3 podiums, Studio League Elo, daily speed standings & Karma Hall.',
+                      },
+                      {
+                        tab: 'account' as AppTab,
+                        icon: UserCheck,
+                        color: 'text-emerald-300',
+                        title: 'Profile & Cloud Sync',
+                        desc: 'Collect Architect Passport stamps, verify Chess.com/Lichess Elo & sync.',
+                      },
+                      {
+                        tab: 'store' as AppTab,
+                        icon: ShoppingBag,
+                        color: 'text-amber-300',
+                        title: 'Cosmetics Workshop',
+                        desc: `${totalCosmeticCatalogCount} skins, boards, VFX & 3D rooms with 1-tap curated style sets.`,
+                      },
+                    ],
                   },
-                  {
-                    tab: 'academy' as AppTab,
-                    icon: GraduationCap,
-                    color: 'text-sky-400',
-                    title: 'Zero-to-Chess Academy',
-                    desc: '8 friendly interactive lessons teaching Knights, Pawns, Castling, & Check.',
-                  },
-                  {
-                    tab: 'sensei' as AppTab,
-                    icon: Brain,
-                    color: 'text-amber-300',
-                    title: 'Sensei Strategic Coach',
-                    desc: 'Pure awareness coaching that warns of hanging pieces & King-shield flaws.',
-                  },
-                  {
-                    tab: 'detective' as AppTab,
-                    icon: Search,
-                    color: 'text-cyan-400',
-                    title: 'Crime Scene Detective',
-                    desc: '10 forensic game mysteries with capture counts, clues, & mystery blindfold.',
-                  },
-                  {
-                    tab: 'sabotage' as AppTab,
-                    icon: Swords,
-                    color: 'text-rose-400',
-                    title: '1v1 Sabotage Arena',
-                    desc: 'Break your rival’s blueprint for minus-point re-rolls; Checkmate wins on Points!',
-                  },
-                  {
-                    tab: 'race' as AppTab,
-                    icon: Flag,
-                    color: 'text-sky-400',
-                    title: '1v1 Parallel Race',
-                    desc: '0%-luck identical blueprints in Blitz Speed or Efficiency Golf vs AI or Room.',
-                  },
-                  {
-                    tab: 'coop' as AppTab,
-                    icon: Users,
-                    color: 'text-emerald-400',
-                    title: '2P Co-op (Mentor & Silent)',
-                    desc: 'Team up with guidance arrows OR test pure intuition in Silent Telepathy.',
-                  },
-                  {
-                    tab: 'royale' as AppTab,
-                    icon: Crown,
-                    color: 'text-amber-400',
-                    title: '32-Player Royale Cup',
-                    desc: 'Survive progressive elimination cutoffs round-by-round to claim the crown.',
-                  },
-                  {
-                    tab: 'leaderboards' as AppTab,
-                    icon: Trophy,
-                    color: 'text-amber-300',
-                    title: 'Global Leaderboards',
-                    desc: 'Track Global Elo rankings, Daily Board speed standings, & Mentor Karma Hall.',
-                  },
-                  {
-                    tab: 'creator' as AppTab,
-                    icon: Hammer,
-                    color: 'text-fuchsia-400',
-                    title: 'Creator Studio & Shelf',
-                    desc: 'Sculpt custom 2D/3D blueprints, preview target rings, & share links.',
-                  },
-                  {
-                    tab: 'account' as AppTab,
-                    icon: UserCheck,
-                    color: 'text-emerald-300',
-                    title: 'Profile & Cloud Sync',
-                    desc: 'Verify Chess.com or Lichess Elo, take Placement Calibration, & sync cloud saves.',
-                  },
-                  {
-                    tab: 'store' as AppTab,
-                    icon: ShoppingBag,
-                    color: 'text-amber-300',
-                    title: 'Cosmetics Workshop',
-                    desc: `${totalCosmeticCatalogCount} skins, boards, VFX & 3D environments with live interactive 2D/3D preview.`,
-                  },
-                ].map((card) => {
-                  const Icon = card.icon
-                  return (
-                    <button
-                      key={card.tab}
-                      type="button"
-                      onClick={() => navigateTo(card.tab)}
-                      className="text-left rounded-xl bg-[#302e2b] hover:bg-[#383531] border border-[#3d3b38] hover:border-[#81b64c] p-4 transition cursor-pointer space-y-1.5"
-                    >
-                      <Icon className={`w-5 h-5 ${card.color}`} />
-                      <div className="text-sm font-extrabold text-white">{card.title}</div>
-                      <p className="text-xs text-stone-400 leading-relaxed">{card.desc}</p>
-                    </button>
-                  )
-                })}
+                ].map((section) => (
+                  <section key={section.sectionTitle} className="space-y-2.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+                      <h2 className="text-sm font-extrabold text-white tracking-tight">
+                        {section.sectionTitle}
+                      </h2>
+                      <span className="text-xs text-stone-400">{section.sectionSubtitle}</span>
+                    </div>
+                    <div className={`grid ${section.gridClass} gap-3`}>
+                      {section.cards.map((card) => {
+                        const Icon = card.icon
+                        return (
+                          <button
+                            key={card.tab}
+                            type="button"
+                            onClick={() => navigateTo(card.tab)}
+                            className="rc-card-interactive text-left p-4 hover:border-[#81b64c] cursor-pointer space-y-1.5"
+                          >
+                            <Icon className={`w-5 h-5 ${card.color}`} />
+                            <div className="text-sm font-extrabold text-white">{card.title}</div>
+                            <p className="text-xs text-stone-400 leading-relaxed">{card.desc}</p>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </section>
+                ))}
               </div>
             </div>
           )}
@@ -757,6 +918,9 @@ export function App() {
               onToggleUnlockAll={toggleStoryUnlockAll}
               onStageSolved={recordStoryStageSolved}
               playerDisplayName={profile.displayName}
+              architectTitle={equippedTitleLabel}
+              onRecordPersonalBest={recordPersonalBest}
+              onFlowStreak={recordFlowStreak}
             />
           )}
 
@@ -774,6 +938,9 @@ export function App() {
               onClearIncomingGhost={handleClearGhost}
               onStartSelfGhostRace={handleStartSelfGhostRace}
               playerDisplayName={profile.displayName}
+              architectTitle={equippedTitleLabel}
+              onRecordPersonalBest={recordPersonalBest}
+              onFlowStreak={recordFlowStreak}
             />
           )}
 
@@ -791,6 +958,10 @@ export function App() {
               dailyStreak={profile.dailyStreak}
               onDailySolved={recordDailySolved}
               onOpenLeaderboards={() => navigateTo('leaderboards')}
+              architectTitle={equippedTitleLabel}
+              onRecordPersonalBest={recordPersonalBest}
+              onFlowStreak={recordFlowStreak}
+              onNavigateTab={navigateTo}
             />
           )}
 
@@ -807,6 +978,9 @@ export function App() {
               onLessonSolved={recordAcademySolved}
               onOpenStory={() => navigateTo('story')}
               playerDisplayName={profile.displayName}
+              architectTitle={equippedTitleLabel}
+              onRecordPersonalBest={recordPersonalBest}
+              onFlowStreak={recordFlowStreak}
             />
           )}
 
@@ -819,8 +993,13 @@ export function App() {
               onChangeViewMode={setBoardViewMode}
               ghostOverlayDefault={profile.ghostOverlayDefault}
               onToggleGhostDefault={setGhostOverlayDefault}
-              onPuzzleSolved={recordPuzzleSolved}
+              onPuzzleSolved={(reward, meta) =>
+                recordPuzzleSolved(reward, { ...meta, modeEvent: 'sensei_solve' })
+              }
               playerDisplayName={profile.displayName}
+              architectTitle={equippedTitleLabel}
+              onRecordPersonalBest={recordPersonalBest}
+              onFlowStreak={recordFlowStreak}
             />
           )}
 
@@ -836,6 +1015,9 @@ export function App() {
               completedDetectiveIds={profile.completedDetectiveIds}
               onCaseSolved={recordDetectiveSolved}
               playerDisplayName={profile.displayName}
+              architectTitle={equippedTitleLabel}
+              onRecordPersonalBest={recordPersonalBest}
+              onFlowStreak={recordFlowStreak}
             />
           )}
 
@@ -938,6 +1120,7 @@ export function App() {
                 awardMentorKarma(k)
                 if (c) awardCoins(c)
               }}
+              onEquipTitle={equipTitle}
             />
           )}
 

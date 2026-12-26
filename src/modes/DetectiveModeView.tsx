@@ -1,7 +1,9 @@
 import { Chess, type PieceSymbol, type Square } from 'chess.js'
-import { CheckCircle2, Circle, Eye, EyeOff, Search } from 'lucide-react'
+import { CheckCircle2, Circle, Eye, EyeOff, FileText, Search, Sparkles } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { CharacterPortrait } from '../components/CharacterPortrait'
 import { DualBoardArena } from '../components/DualBoardArena'
+import { getCharacter, pickCharacterLine } from '../data/characters'
 import { REAL_CHESS_BLUEPRINTS } from '../data/realChessLibrary'
 import { buildBlueprintFromRealLine } from '../engine/blueprintGenerator'
 import type { BoardThemeId, BoardViewMode, PieceSkinId, VfxId } from '../types/game'
@@ -148,7 +150,7 @@ export function buildDetectivePuzzle(spec: DetectiveCaseSpec) {
     id: spec.id,
     seed: spec.id,
     title: spec.title,
-    subtitle: `Forensic Case · ${line.name} (${line.eco})`,
+    subtitle: `Case Dossier · ${line.name} (${line.eco})`,
   })
 }
 
@@ -161,8 +163,15 @@ interface DetectiveModeViewProps {
   ghostOverlayDefault: boolean
   onToggleGhostDefault: (val: boolean) => void
   completedDetectiveIds: string[]
-  onCaseSolved: (caseId: string, reward: number) => void
+  onCaseSolved: (
+    caseId: string,
+    reward: number,
+    meta?: { stars?: number; rewinds?: number }
+  ) => void
   playerDisplayName?: string
+  architectTitle?: string
+  onRecordPersonalBest?: (key: string, moves: number, elapsedMs: number) => boolean
+  onFlowStreak?: (streak: number) => void
 }
 
 export function DetectiveModeView({
@@ -176,6 +185,9 @@ export function DetectiveModeView({
   completedDetectiveIds,
   onCaseSolved,
   playerDisplayName,
+  architectTitle,
+  onRecordPersonalBest,
+  onFlowStreak,
 }: DetectiveModeViewProps) {
   const [activeIdx, setActiveIdx] = useState<number>(() => {
     const firstUnsolved = DETECTIVE_CASES.findIndex(
@@ -187,11 +199,16 @@ export function DetectiveModeView({
   const [liveChess, setLiveChess] = useState<Chess>(() => new Chess())
   const [liveSan, setLiveSan] = useState<string[]>([])
   const [solvedCaseId, setSolvedCaseId] = useState<string | null>(null)
+  const [blindfoldSolvedIds, setBlindfoldSolvedIds] = useState<string[]>([])
+  const [newPbKey, setNewPbKey] = useState<string | null>(null)
 
+  const inspectorNoir = getCharacter('inspector-noir')
   const activeCase = DETECTIVE_CASES[activeIdx]
   const puzzle = useMemo(() => buildDetectivePuzzle(activeCase), [activeCase])
   const alreadySolved = completedDetectiveIds.includes(activeCase.id)
   const isSolvedThisRun = solvedCaseId === activeCase.id
+  const isCaseClosed = alreadySolved || isSolvedThisRun
+  const earnedBlindfoldSleuth = blindfoldSolvedIds.includes(activeCase.id)
 
   const capturesObserved = useMemo(
     () => liveSan.filter((s) => s.includes('x')).length,
@@ -217,6 +234,25 @@ export function DetectiveModeView({
     capturesObserved === activeCase.expectedCaptures &&
     keyOccupied
 
+  const cluesMatchedCount =
+    (budgetSolvedOk ? 1 : 0) +
+    (capturesObserved === activeCase.expectedCaptures ? 1 : 0) +
+    (keyOccupied ? 1 : 0)
+
+  const noirExpression = isCaseClosed
+    ? 'cheering'
+    : cluesMatchedCount >= 2
+      ? 'impressed'
+      : 'neutral'
+
+  const noirLine = isSolvedThisRun
+    ? pickCharacterLine(inspectorNoir, 'onVictory', activeCase.id)
+    : overBudget
+      ? pickCharacterLine(inspectorNoir, 'onCloseCall', `${activeCase.id}-${liveSan.length}`)
+      : cluesMatchedCount >= 2
+        ? pickCharacterLine(inspectorNoir, 'onFlowStreak', `${activeCase.id}-warm`)
+        : pickCharacterLine(inspectorNoir, 'onEncouragement', activeCase.id)
+
   const moveBudgetLabel = budgetSolvedOk
     ? `Move Budget: Cleared (${liveSan.length} / ${puzzle.parMoves} moves)`
     : overBudget
@@ -224,12 +260,70 @@ export function DetectiveModeView({
       : `Move Budget: In Progress (${liveSan.length} / ${puzzle.parMoves} moves)`
 
   const cluePanel = (
-    <div className="rc-card p-4 space-y-2.5">
-      <div className="flex items-center gap-2 text-sm font-extrabold text-white">
-        <Search className="w-4 h-4 text-sky-400" />
-        Forensic Evidence Checklist
+    <div
+      data-testid="detective-case-dossier"
+      className="rc-card p-4 space-y-3 relative overflow-hidden border-sky-500/25"
+    >
+      {/* Dossier Header + Tilted CASE CLOSED Stamp */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <CharacterPortrait
+            characterId="inspector-noir"
+            expression={noirExpression}
+            size="sm"
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-sm font-extrabold text-white">
+              <Search className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="truncate">Forensic Evidence Checklist</span>
+            </div>
+            <p className="text-[11px] text-stone-400">
+              {inspectorNoir.name} · Case File #{String(activeCase.number).padStart(2, '0')}
+            </p>
+          </div>
+        </div>
+
+        {isCaseClosed && (
+          <span
+            data-testid="detective-case-closed-stamp"
+            className="inline-flex items-center px-2 py-0.5 rounded border-2 border-emerald-400/80 bg-emerald-500/15 text-emerald-300 text-[10px] font-mono font-black tracking-[0.16em] uppercase -rotate-6 shrink-0 animate-rc-settle"
+          >
+            CASE CLOSED
+          </span>
+        )}
       </div>
-      <p className="text-xs text-stone-300 leading-relaxed">{activeCase.crimeSummary}</p>
+
+      {/* Blindfold Sleuth Bonus Badge */}
+      {(blindfoldTarget || earnedBlindfoldSleuth) && (
+        <div
+          data-testid="detective-blindfold-sleuth-badge"
+          className={`rounded-lg px-2.5 py-1.5 border text-[11px] font-bold flex items-center gap-1.5 ${
+            earnedBlindfoldSleuth
+              ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+              : 'bg-amber-950/35 border-amber-500/35 text-amber-200/90'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <span>
+            {earnedBlindfoldSleuth
+              ? '★ Blindfold Sleuth Bonus Earned (+25% Prestige!)'
+              : 'Mystery Blindfold Active — Solve hidden to earn Blindfold Sleuth Bonus!'}
+          </span>
+        </div>
+      )}
+
+      {/* Witness Note Box */}
+      <div className="rounded-xl p-3 bg-[#21201d] border border-[#3d3b38] space-y-1.5">
+        <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300/90">
+          <FileText className="w-3 h-3" />
+          Witness Note
+        </div>
+        <p className="text-xs text-stone-200 leading-relaxed">{activeCase.crimeSummary}</p>
+        <p className="text-[11px] text-sky-300/90 italic pt-0.5">
+          “{noirLine}”
+        </p>
+      </div>
+
       <div className="space-y-1.5 text-xs">
         {[
           {
@@ -274,11 +368,20 @@ export function DetectiveModeView({
     <div className="space-y-2.5">
       <div className="rc-card px-3.5 py-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Search className="w-4 h-4 text-sky-400 shrink-0" />
-            <h2 className="text-sm font-extrabold text-white">
-              Crime Scene Detective · Forensic Board Reconstruction
-            </h2>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CharacterPortrait
+              characterId="inspector-noir"
+              expression={noirExpression}
+              size="sm"
+            />
+            <div className="min-w-0">
+              <h2 className="text-sm font-extrabold text-white">
+                Crime Scene Detective · Noir Case Dossiers
+              </h2>
+              <p className="text-[11px] text-stone-400 truncate">
+                {inspectorNoir.name} — {inspectorNoir.tagline}
+              </p>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -294,8 +397,8 @@ export function DetectiveModeView({
               {blindfoldTarget ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               {blindfoldTarget ? 'Mystery Blindfold: ON' : 'Hide Target Blueprint'}
             </button>
-            <div className="text-xs font-mono font-bold px-2.5 py-1.5 min-h-[38px] inline-flex items-center rounded-lg bg-[#21201d] border border-[#3d3b38] text-sky-300">
-              Solved: {completedDetectiveIds.length} / {DETECTIVE_CASES.length} Cases
+            <div className="text-xs font-mono tabular-nums font-bold px-2.5 py-1.5 min-h-[38px] inline-flex items-center rounded-lg bg-[#21201d] border border-[#3d3b38] text-sky-300">
+              Closed: {completedDetectiveIds.length} / {DETECTIVE_CASES.length} Cases
             </div>
           </div>
         </div>
@@ -332,6 +435,16 @@ export function DetectiveModeView({
         data-testid="detective-mobile-clues"
         className="lg:hidden rc-card px-3.5 py-2.5 space-y-1.5 text-xs"
       >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300/90">
+            Witness Note · {inspectorNoir.name}
+          </span>
+          {isCaseClosed && (
+            <span className="px-1.5 py-0.5 rounded border border-emerald-400/70 bg-emerald-500/15 text-emerald-300 text-[9px] font-mono font-black uppercase -rotate-3">
+              CASE CLOSED
+            </span>
+          )}
+        </div>
         <p className="text-[11px] text-stone-300 leading-snug">{activeCase.crimeSummary}</p>
         <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
           <span
@@ -380,18 +493,40 @@ export function DetectiveModeView({
         coinReward={alreadySolved ? 0 : activeCase.reward}
         modeLabel="Detective Mode"
         playerDisplayName={playerDisplayName}
+        architectTitle={architectTitle}
+        isNewPersonalBest={newPbKey === activeCase.id}
+        onFlowStreak={onFlowStreak}
         hideTargetBoard={blindfoldTarget}
         extraSolveBadge={
-          allCluesVerified ? 'Master Detective · All 3 Clues Verified!' : 'Case Closed!'
+          blindfoldTarget
+            ? '★ Blindfold Sleuth Bonus · Case Closed!'
+            : allCluesVerified
+              ? 'Master Detective · All 3 Clues Verified!'
+              : 'Case Closed!'
         }
         extraRightPanel={cluePanel}
         onStateChange={(c, s) => {
           setLiveChess(c)
           setLiveSan(s)
         }}
-        onSolved={() => {
+        onSolved={(stats) => {
           setSolvedCaseId(activeCase.id)
-          onCaseSolved(activeCase.id, activeCase.reward)
+          if (blindfoldTarget) {
+            setBlindfoldSolvedIds((prev) =>
+              prev.includes(activeCase.id) ? prev : [...prev, activeCase.id]
+            )
+          }
+          const isPb =
+            onRecordPersonalBest?.(
+              `detective-${activeCase.id}`,
+              stats.moves,
+              stats.elapsedMs
+            ) ?? false
+          setNewPbKey(isPb ? activeCase.id : null)
+          onCaseSolved(activeCase.id, activeCase.reward, {
+            stars: stats.stars,
+            rewinds: stats.rewinds,
+          })
         }}
         showPlayNextButton={activeIdx < DETECTIVE_CASES.length - 1}
         onPlayNext={() => {

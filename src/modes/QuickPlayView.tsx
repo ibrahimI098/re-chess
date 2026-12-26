@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { Color } from 'chess.js'
 import {
   ChevronLeft,
   ChevronRight,
   Coins,
   EyeOff,
+  Flame,
   Lock,
   ShieldAlert,
   Shuffle,
@@ -36,6 +37,7 @@ export interface QuickPlayTierConfig {
   budgetBlack: number
   budgetSolo: number
   opponentAggression: number
+  pressureLabel: string
   rivalLabel: string
   primarySkin: PieceSkinId
   fallbackSkin: PieceSkinId
@@ -59,6 +61,7 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     budgetBlack: 7,
     budgetSolo: 10,
     opponentAggression: 0.25,
+    pressureLabel: 'Gentle',
     rivalLabel: 'Warmup Sparring',
     primarySkin: 'blueprint',
     fallbackSkin: 'rosewood',
@@ -66,8 +69,8 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     hideHints: false,
     forgiving: true,
     coinReward: 15,
-    badgeText: '5–6 ply · Forgiving',
-    desc: 'Light sparring · Ghost On · Forgiving checks',
+    badgeText: '3 moves · Gentle',
+    desc: 'Relaxed sparring · Ghost Guide On · Forgiving checks',
   },
   {
     id: 'casual',
@@ -80,6 +83,7 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     budgetBlack: 9,
     budgetSolo: 14,
     opponentAggression: 0.55,
+    pressureLabel: 'Balanced',
     rivalLabel: 'Club Rival',
     primarySkin: 'rosewood',
     fallbackSkin: 'copper-patina',
@@ -87,8 +91,8 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     hideHints: false,
     forgiving: false,
     coinReward: 30,
-    badgeText: '9–10 ply · Balanced',
-    desc: 'Real club skirmish · Club Rival · 0.55 aggression',
+    badgeText: '5 moves · Balanced',
+    desc: 'Club Rival · Balanced pressure · Ghost Guide On',
   },
   {
     id: 'tactical',
@@ -101,6 +105,7 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     budgetBlack: 12,
     budgetSolo: 20,
     opponentAggression: 0.72,
+    pressureLabel: 'Sharp',
     rivalLabel: 'Tactical Shark',
     primarySkin: 'copper-patina',
     fallbackSkin: 'obsidian-gold',
@@ -108,7 +113,7 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     hideHints: false,
     forgiving: false,
     coinReward: 50,
-    badgeText: '15–16 ply · Ghost Off',
+    badgeText: '8 moves · Ghost Off',
     desc: 'Ghost Off · Tactical Shark punishes loose moves',
   },
   {
@@ -122,6 +127,7 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     budgetBlack: 13,
     budgetSolo: 23,
     opponentAggression: 0.85,
+    pressureLabel: 'Tough',
     rivalLabel: 'Master Defender',
     primarySkin: 'obsidian-gold',
     fallbackSkin: 'chrome',
@@ -129,8 +135,8 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     hideHints: false,
     forgiving: false,
     coinReward: 75,
-    badgeText: '19–20 ply · Tight Budget',
-    desc: 'Ghost Off · Deep positional plans · 0.85 aggression',
+    badgeText: '10 moves · Tight Budget',
+    desc: 'Ghost Off · Deep positional plans · Sharp Master defense',
   },
   {
     id: 'grandmaster',
@@ -143,6 +149,7 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     budgetBlack: 14,
     budgetSolo: 26,
     opponentAggression: 0.96,
+    pressureLabel: 'Ruthless',
     rivalLabel: 'Grandmaster Rival',
     primarySkin: 'molten-lava',
     fallbackSkin: 'marble-onyx',
@@ -150,8 +157,8 @@ export const QUICK_PLAY_TIERS: QuickPlayTierConfig[] = [
     hideHints: true,
     forgiving: false,
     coinReward: 110,
-    badgeText: '24 ply · No Hints',
-    desc: 'Full master depth · Pure calculation · 0.96 GM Rival',
+    badgeText: '12 moves · No Hints',
+    desc: 'GM Rival · Ruthless · Pure calculation with hints locked',
   },
 ]
 
@@ -185,11 +192,14 @@ interface QuickPlayViewProps {
   onChangeViewMode: (mode: BoardViewMode) => void
   ghostOverlayDefault: boolean
   onToggleGhostDefault: (val: boolean) => void
-  onPuzzleSolved: (coins: number) => void
+  onPuzzleSolved: (coins: number, meta?: { stars?: number; rewinds?: number }) => void
   incomingGhost: GhostChallengePayload | null
   onClearIncomingGhost: () => void
   onStartSelfGhostRace: (payload: GhostChallengePayload) => void
   playerDisplayName?: string
+  architectTitle?: string
+  onRecordPersonalBest?: (key: string, moves: number, ms: number) => boolean
+  onFlowStreak?: (streak: number) => void
 }
 
 export function QuickPlayView({
@@ -205,15 +215,23 @@ export function QuickPlayView({
   onClearIncomingGhost,
   onStartSelfGhostRace,
   playerDisplayName,
+  architectTitle,
+  onRecordPersonalBest,
+  onFlowStreak,
 }: QuickPlayViewProps) {
   const [difficulty, setDifficulty] = useState<DifficultyTier>('casual')
   const [targetMode, setTargetMode] = useState<TargetMode>('spotlight')
   const [sideMode, setSideMode] = useState<QuickPlaySideMode>('ai-w')
   const [seedIndex, setSeedIndex] = useState(1)
+  const [sessionStreak, setSessionStreak] = useState(0)
+  const [newPbPuzzleId, setNewPbPuzzleId] = useState<string | null>(null)
+  const lastSolvedIdRef = useRef<string | null>(null)
   const [lastSolveReward, setLastSolveReward] = useState<{
     puzzleId: string
     totalCoins: number
     bonusCoins: number
+    streakBonusCoins: number
+    streakCount: number
   } | null>(null)
 
   const tier = useMemo(
@@ -332,10 +350,13 @@ export function QuickPlayView({
   const baseReward = incomingGhost ? 40 : tier.coinReward
   const activeSolveReward =
     lastSolveReward && lastSolveReward.puzzleId === puzzle.id ? lastSolveReward : null
+  const activeMoveCountLabel = singleSideColor
+    ? `${Math.ceil(activePlyCount / 2)} moves`
+    : `${activePlyCount} moves`
 
   return (
     <div className="space-y-4">
-      <section className="rounded-xl bg-[#272522] border border-[#3d3b38] p-3.5 sm:p-4 shadow-lg space-y-3.5">
+      <section className="rc-card p-3.5 sm:p-4 shadow-lg space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-[#81b64c]/15 border border-[#81b64c]/40 flex items-center justify-center text-[#81b64c] shrink-0">
@@ -344,13 +365,32 @@ export function QuickPlayView({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-extrabold text-white">Quick Play</h2>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[11px] font-bold text-amber-200">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[11px] font-bold text-amber-200 tabular-nums">
                   <Coins className="w-3 h-3" />+{tier.coinReward}c base (+up to 15c bonus)
                 </span>
+                {sessionStreak > 0 && (
+                  <span
+                    data-testid="quickplay-streak-badge"
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-extrabold tabular-nums ${
+                      sessionStreak >= 3
+                        ? 'bg-orange-500/20 border-orange-400/55 text-orange-200'
+                        : sessionStreak === 2
+                          ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                          : 'bg-[#81b64c]/15 border-[#81b64c]/40 text-[#a3d160]'
+                    }`}
+                  >
+                    <Flame className="w-3 h-3 text-orange-400" />
+                    {sessionStreak >= 3
+                      ? `${sessionStreak}-Board Streak · +25% Coins`
+                      : sessionStreak === 2
+                        ? '2-Board Streak · +15% Coins'
+                        : '1 Board Solved · Chain for +15%'}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-stone-400">
-                Real master positions with calibrated Rival AI pressure, tight move budgets, and
-                graduated visual aids.
+                Real master positions with steady Rival pressure, clear move budgets, and
+                optional visual guides.
               </p>
             </div>
           </div>
@@ -377,7 +417,7 @@ export function QuickPlayView({
               </button>
               <span
                 data-testid="quickplay-board-number"
-                className="px-2 text-xs font-mono font-bold text-stone-200"
+                className="px-2 text-xs font-mono font-bold tabular-nums text-stone-200"
               >
                 Board #{seedIndex}
               </span>
@@ -431,7 +471,7 @@ export function QuickPlayView({
                   <div className="flex items-center justify-between gap-1 text-xs font-extrabold">
                     <span>{t.label}</span>
                     <span
-                      className={`text-[10px] font-mono ${
+                      className={`text-[10px] font-mono tabular-nums ${
                         active ? 'text-amber-300' : 'text-stone-400'
                       }`}
                     >
@@ -512,7 +552,7 @@ export function QuickPlayView({
               {singleSideColor ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 border border-rose-400/35 text-rose-200 font-semibold">
                   <Swords className="w-3 h-3" />
-                  {tier.rivalLabel} ({Math.round(tier.opponentAggression * 100)}%)
+                  {tier.rivalLabel} · {tier.pressureLabel}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200 font-semibold">
@@ -520,8 +560,8 @@ export function QuickPlayView({
                   Strict Solo Stakes
                 </span>
               )}
-              <span className="px-2 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] font-mono text-stone-300">
-                Depth {activePlyCount} ply · Budget {activeMoveBudget}
+              <span className="px-2 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] font-mono tabular-nums text-stone-300">
+                {activeMoveCountLabel} · {activeMoveBudget}-move budget
               </span>
               {!tier.ghostDefault && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#21201d] border border-sky-500/35 text-sky-300 font-semibold">
@@ -553,12 +593,25 @@ export function QuickPlayView({
         onToggleGhostDefault={onToggleGhostDefault}
         coinReward={activeSolveReward ? activeSolveReward.totalCoins : baseReward}
         extraSolveBadge={
-          activeSolveReward && activeSolveReward.bonusCoins > 0
-            ? `Includes +${activeSolveReward.bonusCoins}c Par/3★ bonus!`
+          activeSolveReward &&
+          (activeSolveReward.bonusCoins > 0 || activeSolveReward.streakBonusCoins > 0)
+            ? [
+                activeSolveReward.bonusCoins > 0
+                  ? `+${activeSolveReward.bonusCoins}c Par/3★`
+                  : null,
+                activeSolveReward.streakBonusCoins > 0
+                  ? `+${activeSolveReward.streakBonusCoins}c (${activeSolveReward.streakCount}× Streak!)`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
             : undefined
         }
         modeLabel="Quick Play"
         playerDisplayName={playerDisplayName}
+        architectTitle={architectTitle}
+        isNewPersonalBest={newPbPuzzleId === puzzle.id}
+        onFlowStreak={onFlowStreak}
         singleSideColor={singleSideColor}
         moveBudget={activeMoveBudget}
         opponentAggression={singleSideColor ? tier.opponentAggression : 0}
@@ -571,13 +624,32 @@ export function QuickPlayView({
         showPlayNextButton
         onPlayNext={handleNextSeed}
         playNextLabel="Next Quick Play Board"
-        onSolved={({ moves, parMoves, stars }) => {
+        onSolved={({ moves, parMoves, stars, elapsedMs, rewinds }) => {
+          const isFreshBoard = lastSolvedIdRef.current !== puzzle.id
+          const nextStreak = isFreshBoard ? sessionStreak + 1 : Math.max(1, sessionStreak)
+          if (isFreshBoard) {
+            lastSolvedIdRef.current = puzzle.id
+            setSessionStreak(nextStreak)
+          }
           const speedBonus = moves <= parMoves ? 5 : 0
           const starBonus = stars === 3 ? 10 : 0
           const bonusCoins = speedBonus + starBonus
-          const totalCoins = baseReward + bonusCoins
-          setLastSolveReward({ puzzleId: puzzle.id, totalCoins, bonusCoins })
-          onPuzzleSolved(totalCoins)
+          const streakPct = nextStreak >= 3 ? 0.25 : nextStreak === 2 ? 0.15 : 0
+          const streakBonusCoins = Math.round(baseReward * streakPct)
+          const totalCoins = baseReward + bonusCoins + streakBonusCoins
+          const pbKey = incomingGhost
+            ? `ghost-${incomingGhost.seed}`
+            : `qp-${difficulty}-${effectiveSideMode}-${targetMode}`
+          const isPb = onRecordPersonalBest?.(pbKey, moves, elapsedMs) ?? false
+          setNewPbPuzzleId(isPb ? puzzle.id : null)
+          setLastSolveReward({
+            puzzleId: puzzle.id,
+            totalCoins,
+            bonusCoins,
+            streakBonusCoins,
+            streakCount: nextStreak,
+          })
+          onPuzzleSolved(totalCoins, { stars, rewinds })
         }}
         onStartGhostRace={onStartSelfGhostRace}
       />

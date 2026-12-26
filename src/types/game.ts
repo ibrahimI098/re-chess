@@ -250,6 +250,18 @@ export interface CustomBlueprintItem {
   createdAt: string
 }
 
+export interface PersonalBestRecord {
+  bestMoves: number
+  bestMs: number
+  achievedAt: string
+}
+
+export interface DailyQuestState {
+  dateStr: string
+  progress: Record<string, number>
+  claimedIds: string[]
+}
+
 export interface PlayerProfile {
   uid: string
   email?: string
@@ -273,6 +285,8 @@ export interface PlayerProfile {
   completedDailyKeys: string[]
   dailyStreak: number
   lastDailyDate?: string
+  bestDailyStreak?: number
+  streakFreezes?: number
   completedAcademyIds: string[]
   storyStars: Record<string, number>
   storyUnlockAll: boolean
@@ -286,10 +300,19 @@ export interface PlayerProfile {
   soundMuted: boolean
   ghostOverlayDefault: boolean
   ambientMood?: AmbientMoodId
+  ambientVisualsEnabled?: boolean
+  hapticsEnabled?: boolean
   sfxVolume?: number
   ambientVolume?: number
   autoMatchMood?: boolean
   hasCompletedIntroHook?: boolean
+  personalBests?: Record<string, PersonalBestRecord>
+  unlockedStamps?: string[]
+  equippedTitle?: string
+  dailyQuestState?: DailyQuestState
+  maxFlowStreak?: number
+  solvedWithMoodCount?: number
+  zeroRewindThreeStarCount?: number
 }
 
 export interface TimedMove {

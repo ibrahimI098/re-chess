@@ -22,7 +22,9 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
+import { ArchitectPassport } from '../components/ArchitectPassport'
 import { DualBoardArena } from '../components/DualBoardArena'
+import { getEquippedTitleLabel } from '../config/stamps'
 import { REAL_CHESS_BLUEPRINTS } from '../data/realChessLibrary'
 import { buildBlueprintFromRealLine } from '../engine/blueprintGenerator'
 import {
@@ -84,6 +86,26 @@ interface AccountAndRankingViewProps {
   ) => void
   onUnlinkChessAccount: () => void
   onAwardMentorKarma: (karma: number, bonusCoins?: number) => void
+  onEquipTitle?: (titleId: string | undefined) => void
+}
+
+function formatAuthProviderLabel(provider: PlayerProfile['authProvider']): string {
+  if (provider === 'google') return 'Google Account'
+  if (provider === 'email') return 'Email Account'
+  return 'Guest Architect'
+}
+
+function formatEloSourceLabel(source: EloSource): string {
+  switch (source) {
+    case 'chess.com':
+      return 'Chess.com'
+    case 'lichess':
+      return 'Lichess'
+    case 'placement-test':
+      return 'Placement Test'
+    default:
+      return 'Studio Estimate'
+  }
 }
 
 const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
@@ -130,6 +152,7 @@ export function AccountAndRankingView({
   onSetCompetitiveElo,
   onUnlinkChessAccount,
   onAwardMentorKarma,
+  onEquipTitle,
 }: AccountAndRankingViewProps) {
   const [fbTick, setFbTick] = useState(0)
   const services = useMemo(() => {
@@ -164,6 +187,7 @@ export function AccountAndRankingView({
 
   const coopRole = getCoopRoleForElo(profile.competitiveElo)
   const mentorRank = getMentorRankTitle(profile.mentorKarma)
+  const equippedTitleLabel = getEquippedTitleLabel(profile)
 
   const calibrationPuzzles = useMemo(() => {
     const line1 = REAL_CHESS_BLUEPRINTS[0]
@@ -440,7 +464,7 @@ export function AccountAndRankingView({
     setFbTick((t) => t + 1)
     setFbMsg({
       type: 'ok',
-      text: 'Disconnected Firebase config — switched cleanly back to Local Cloud Sandbox.',
+      text: 'Disconnected Firebase config — switched cleanly back to Device Save · Studio League.',
     })
   }
 
@@ -550,15 +574,21 @@ export function AccountAndRankingView({
               >
                 {services.mode === 'firebase-cloud'
                   ? `Firebase Cloud Connected (${services.projectId})`
-                  : 'Local Cloud Sandbox Active'}
+                  : 'Device Save · Studio League'}
               </span>
             </div>
             <p className="text-xs text-stone-400">
-              Sign in across devices, import your real Chess.com / Lichess rating, or connect your own free Firebase project below.
+              Collect Architect Stamps, verify your real Chess.com or Lichess rating, or sync saves across devices.
             </p>
           </div>
         </div>
       </div>
+
+      {/* Architect Passport & Milestone Stamps */}
+      <ArchitectPassport
+        profile={profile}
+        onEquipTitle={(titleId) => onEquipTitle?.(titleId)}
+      />
 
       {/* Card 1 & 2 Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -571,18 +601,26 @@ export function AccountAndRankingView({
             </h3>
             <span
               data-testid="active-auth-badge"
-              className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] text-[#a3d160]"
+              title={`Account ID: ${profile.uid}`}
+              className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#21201d] border border-[#3d3b38] text-[#a3d160]"
             >
-              {profile.authProvider.toUpperCase()} · {profile.uid.slice(0, 12)}
+              {formatAuthProviderLabel(profile.authProvider)}
             </span>
           </div>
 
           <div className="rounded-lg bg-[#21201d] border border-[#3d3b38] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-stone-400 break-all">
-                Signed in as <strong className="text-white">{profile.displayName}</strong>
-                {profile.email ? ` (${profile.email})` : ''}
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5 text-stone-400 break-all">
+                <span>
+                  Signed in as <strong className="text-white">{profile.displayName}</strong>
+                  {profile.email ? ` (${profile.email})` : ''}
+                </span>
+                {equippedTitleLabel && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[10px] font-bold text-amber-200">
+                    {equippedTitleLabel}
+                  </span>
+                )}
+              </div>
               {profile.authProvider !== 'guest' && (
                 <button
                   type="button"
@@ -737,8 +775,8 @@ export function AccountAndRankingView({
               >
                 {profile.competitiveElo}
               </div>
-              <div className="text-[10px] text-[#a3d160] uppercase font-bold mt-0.5">
-                Source: {profile.eloSource}
+              <div className="text-[10px] text-[#a3d160] font-bold mt-0.5">
+                Source: {formatEloSourceLabel(profile.eloSource)}
               </div>
             </div>
 
@@ -1129,7 +1167,7 @@ export function AccountAndRankingView({
                   onClick={handleDisconnectFirebase}
                   className="min-h-[40px] px-3 py-2 rounded-lg bg-[#21201d] hover:bg-[#3d3b38] border border-[#4a4742] text-xs font-bold text-stone-300 cursor-pointer"
                 >
-                  Disconnect / Use Local Sandbox
+                  Disconnect / Use Device Save
                 </button>
               )}
             </div>

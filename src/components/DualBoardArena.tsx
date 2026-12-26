@@ -24,7 +24,7 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
-import { getBoardTheme, getPieceSkin } from '../config/cosmetics'
+import { getBoardTheme } from '../config/cosmetics'
 import {
   getNextGuidedHint,
   getPieceMovementGuide,
@@ -52,17 +52,69 @@ import type {
 } from '../types/game'
 import { clearConfetti, fireConfetti } from '../utils/celebration'
 import { encodeChallengeUrl } from '../utils/challengeUrl'
+import { haptics } from '../utils/haptics'
 import {
   buildWordleShareText,
   downloadShareCardPng,
   shareResultNatively,
   type ShareCardParams,
 } from '../utils/shareCardGenerator'
+import { CapturedPiecesStrip } from './CapturedPiecesStrip'
 import { ChessBoardView } from './ChessBoardView'
 import { ViewModeToggle } from './ViewModeToggle'
 
 const BOARD_COLUMN_2D = 'w-full max-w-[min(660px,calc(100vh-11rem))]'
 const BOARD_COLUMN_3D = 'w-full max-w-[780px]'
+
+const PERFECT_PRAISE = [
+  'Flawless on Par — not a single wasted step.',
+  'Clean as carved walnut.',
+  'Pure precision. Every piece found its home.',
+]
+const THREE_STAR_PRAISE = [
+  'Right on Par — thoughtful, steady craft.',
+  'Sharp recovery and an exact finish.',
+]
+const TWO_STAR_PRAISE = [
+  'Steady hands. Every piece found its home.',
+  'Warmly played — a solid blueprint finish.',
+]
+const ONE_STAR_PRAISE = [
+  'Blueprint complete — patience always pays off.',
+  'Every solved board sharpens your eye.',
+]
+
+function getVictoryPraise(stars: number, rewinds: number, seed: string): string {
+  const pool =
+    stars >= 3 && rewinds === 0
+      ? PERFECT_PRAISE
+      : stars >= 3
+        ? THREE_STAR_PRAISE
+        : stars === 2
+          ? TWO_STAR_PRAISE
+          : ONE_STAR_PRAISE
+  let hash = 0
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0
+  }
+  return pool[hash % pool.length]
+}
+
+function shouldSkipCoinRollup(): boolean {
+  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    return true
+  }
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '')) {
+    return true
+  }
+  if (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return true
+  }
+  return false
+}
 
 interface DualBoardArenaProps {
   puzzle: BlueprintPuzzle
@@ -108,6 +160,9 @@ interface DualBoardArenaProps {
   dailyStreak?: number
   modeLabel?: string
   lockGhostOverlay?: boolean
+  architectTitle?: string
+  isNewPersonalBest?: boolean
+  onFlowStreak?: (streak: number) => void
 }
 
 export function DualBoardArena({
@@ -147,12 +202,17 @@ export function DualBoardArena({
   dailyStreak,
   modeLabel = 'Re:Chess',
   lockGhostOverlay = false,
+  architectTitle,
+  isNewPersonalBest = false,
+  onFlowStreak,
 }: DualBoardArenaProps) {
   const initialFen = customBoardPositionFen ?? new Chess().fen()
   const [fenHistory, setFenHistory] = useState<string[]>([initialFen])
   const [sanHistory, setSanHistory] = useState<string[]>([])
   const [timedMoves, setTimedMoves] = useState<TimedMove[]>([])
   const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null)
+  const [lockStreak, setLockStreak] = useState(0)
+  const lockStreakRef = useRef(0)
 
   const [showGhostOverlay, setShowGhostOverlay] = useState<boolean>(
     lockGhostOverlay ? false : (initialGhostOverlay ?? ghostOverlayDefault)
@@ -173,14 +233,17 @@ export function DualBoardArena({
     solved: boolean
     failed: boolean
     hideHandHoldingHints: boolean
+    canPlayNext: boolean
     showHint: () => void
     demoMove: () => void
     rewind: () => void
+    playNext: () => void
   } | null>(null)
   const [elapsedMs, setElapsedMs] = useState(0)
   const [solved, setSolved] = useState(false)
   const [failed, setFailed] = useState<{ headline: string; explanation: string } | null>(null)
   const [earnedCoinsOnSolve, setEarnedCoinsOnSolve] = useState(0)
+  const [animatedCoins, setAnimatedCoins] = useState(0)
   const [copiedType, setCopiedType] = useState<'share' | 'ghost' | 'png' | null>(null)
   const [shareFeedback, setShareFeedback] = useState<string | null>(null)
 
@@ -209,6 +272,8 @@ export function DualBoardArena({
     setSanHistory([])
     setTimedMoves([])
     setLastMove(null)
+    lockStreakRef.current = 0
+    setLockStreak(0)
     setSelectedPiece(null)
     setNudge(initialCoachingBanner ?? null)
     setActiveHint(null)
@@ -217,6 +282,7 @@ export function DualBoardArena({
     setSolved(false)
     setFailed(null)
     setEarnedCoinsOnSolve(0)
+    setAnimatedCoins(0)
     setCopiedType(null)
     setShareFeedback(null)
     setStrategyExpanded(false)
@@ -233,6 +299,35 @@ export function DualBoardArena({
     onStateChange?.(new Chess(startFen), [])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [puzzle.id, initialCoachingBanner, incomingGhostChallenge, externalResetNonce, customBoardPositionFen, singleSideColor])
+
+  // Smooth cubic-out coin counter rollup on victory (immediate in jsdom / reduced motion)
+  useEffect(() => {
+    if (!solved) {
+      setAnimatedCoins(0)
+      return
+    }
+    const targetCoins = Math.max(earnedCoinsOnSolve, coinReward)
+    if (targetCoins <= 0 || shouldSkipCoinRollup()) {
+      setAnimatedCoins(targetCoins)
+      return
+    }
+
+    let rafId = 0
+    const durationMs = 380
+    const start = performance.now()
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs)
+      const eased = 1 - Math.pow(1 - t, 3)
+      setAnimatedCoins(Math.round(targetCoins * eased))
+      if (t < 1) {
+        rafId = window.requestAnimationFrame(tick)
+      }
+    }
+    rafId = window.requestAnimationFrame(tick)
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId)
+    }
+  }, [solved, earnedCoinsOnSolve, coinReward])
 
   useEffect(() => {
     if (lockGhostOverlay) {
@@ -343,7 +438,8 @@ export function DualBoardArena({
   const playTactileMoveAudio = (
     move: Move,
     nextChess: Chess,
-    newlyLockedTarget: boolean
+    newlyLockedTarget: boolean,
+    comboStep = 1
   ) => {
     const isCastle =
       move.flags.includes('k') ||
@@ -352,18 +448,23 @@ export function DualBoardArena({
 
     if (isCastle) {
       soundEffects.playCastle(boardSurface)
+      haptics.move()
     } else if (Boolean(move.promotion)) {
       soundEffects.playPromote()
+      haptics.move()
     } else if (Boolean(move.captured)) {
-      soundEffects.playCapture(boardSurface)
+      soundEffects.playCapture(boardSurface, move.piece)
+      haptics.capture()
     } else {
-      soundEffects.playMove(boardSurface)
+      soundEffects.playMove(boardSurface, move.piece)
+      haptics.move()
     }
 
     if (nextChess.inCheck()) {
       soundEffects.playCheck()
     } else if (newlyLockedTarget) {
-      soundEffects.playSnapMatch()
+      soundEffects.playSnapMatch(comboStep)
+      haptics.lockIn(comboStep)
     }
   }
 
@@ -406,6 +507,25 @@ export function DualBoardArena({
       evalPuzzle.targetSpecs
     )
 
+    const newlyLockedTarget = nextEval.matchedCount > matchEval.matchedCount
+    const isPlayerMove =
+      !singleSideColor || movesToCommit.some((m) => m.color === singleSideColor)
+    let nextComboStep = lockStreakRef.current
+    if (isPlayerMove) {
+      if (newlyLockedTarget) {
+        nextComboStep = lockStreakRef.current + 1
+        lockStreakRef.current = nextComboStep
+        setLockStreak(nextComboStep)
+        if (nextComboStep >= 2) {
+          onFlowStreak?.(nextComboStep)
+        }
+      } else {
+        nextComboStep = 0
+        lockStreakRef.current = 0
+        setLockStreak(0)
+      }
+    }
+
     if (nextEval.isComplete) {
       const finalPlayerMoves = singleSideColor
         ? newSanHistory.filter((_, idx) => (idx % 2 === 0 ? 'w' : 'b') === singleSideColor).length
@@ -419,9 +539,15 @@ export function DualBoardArena({
       setElapsedMs(nowElapsed)
       if (!suppressVictoryFx) {
         soundEffects.playVictory()
+        haptics.victory()
         fireConfetti({ particleCount: 60, spread: 70, y: 0.6 })
       } else {
-        playTactileMoveAudio(latestMove, nextChess, nextEval.matchedCount > matchEval.matchedCount)
+        playTactileMoveAudio(
+          latestMove,
+          nextChess,
+          newlyLockedTarget,
+          Math.max(1, nextComboStep)
+        )
       }
       onSolved?.({
         moves: totalMoves,
@@ -502,7 +628,7 @@ export function DualBoardArena({
         )
       ) {
         setNudge(
-          `Rival AI is squatting on your target ${latestMove.to} — capture it or chase it away!`
+          `${rivalLabel ? rivalLabel : 'Your rival'} occupied your target ${latestMove.to} — capture it or chase it away!`
         )
       }
     }
@@ -510,7 +636,8 @@ export function DualBoardArena({
     playTactileMoveAudio(
       latestMove,
       nextChess,
-      nextEval.matchedCount > matchEval.matchedCount
+      newlyLockedTarget,
+      Math.max(1, nextComboStep)
     )
 
     if (!singleSideColor && (nextChess.isCheckmate() || nextChess.isStalemate())) {
@@ -560,6 +687,7 @@ export function DualBoardArena({
       )
       if (check.breaking) {
         soundEffects.playBlocked()
+        haptics.blocked()
         setNudge(
           `Blocked: ${check.reason ?? 'This move irreversibly breaks your formation.'} That move would make your formation impossible — pick another move (Forgiving worlds protect you from this).`
         )
@@ -572,10 +700,12 @@ export function DualBoardArena({
       moved = temp.move({ from, to, promotion })
     } catch {
       soundEffects.playBlocked()
+      haptics.blocked()
       return
     }
     if (!moved) {
       soundEffects.playBlocked()
+      haptics.blocked()
       return
     }
     commitMovedObjects([moved])
@@ -667,6 +797,7 @@ export function DualBoardArena({
     if (fenHistory.length <= 1 || solved || failed) return
     if ((singleSideColor || enforceSoloStakes) && moveBudget && effectiveMoves + 1 >= moveBudget) {
       soundEffects.playBlocked()
+      haptics.blocked()
       return
     }
     soundEffects.playUiClick()
@@ -690,12 +821,33 @@ export function DualBoardArena({
 
     const trimmedFens = fenHistory.slice(0, targetLen)
     const trimmedSans = sanHistory.slice(0, Math.max(0, targetLen - 1))
+
+    // Restore the previous move's { from, to } highlight from replayed history
+    let restoredLastMove: { from: Square; to: Square } | null = null
+    if (trimmedSans.length > 0) {
+      const probe = new Chess(trimmedFens[0])
+      for (const san of trimmedSans) {
+        try {
+          probe.move(san)
+        } catch {
+          break
+        }
+      }
+      const verboseHistory = probe.history({ verbose: true })
+      const priorMove = verboseHistory[verboseHistory.length - 1]
+      if (priorMove) {
+        restoredLastMove = { from: priorMove.from, to: priorMove.to }
+      }
+    }
+
     setFenHistory(trimmedFens)
     setSanHistory(trimmedSans)
     setTimedMoves((prev) => prev.slice(0, Math.max(0, targetLen - 1)))
     setRewindsUsed((r) => r + 1)
+    lockStreakRef.current = 0
+    setLockStreak(0)
     setActiveHint(null)
-    setLastMove(null)
+    setLastMove(restoredLastMove)
     setNudge('Stepped back cleanly (+2 move penalty). Keep sculpting!')
     onStateChange?.(new Chess(trimmedFens[trimmedFens.length - 1]), trimmedSans)
   }
@@ -712,11 +864,14 @@ export function DualBoardArena({
     setSanHistory([])
     setTimedMoves([])
     setLastMove(null)
+    lockStreakRef.current = 0
+    setLockStreak(0)
     setActiveHint(null)
     setRewindsUsed(0)
     setSolved(false)
     setFailed(null)
     setEarnedCoinsOnSolve(0)
+    setAnimatedCoins(0)
     setCopiedType(null)
     setShareFeedback(null)
     setReplayIndex(null)
@@ -761,6 +916,8 @@ export function DualBoardArena({
       targetFen: puzzle.targetFen,
       badgeText: extraSolveBadge,
       playerName: playerDisplayName?.trim() || undefined,
+      architectTitle,
+      isNewPersonalBest,
     }
   }
 
@@ -860,14 +1017,19 @@ export function DualBoardArena({
     }
   }, [sanHistory.length])
 
-  // Keyboard shortcuts: H = Hint, N = Play 1 Move, U = Rewind
+  // Keyboard shortcuts: H = Hint, N = Play 1 Move, U = Rewind, Enter = Next Board (when solved)
   shortcutRef.current = {
     solved,
     failed: Boolean(failed),
     hideHandHoldingHints,
+    canPlayNext: Boolean(solved && showPlayNextButton && onPlayNext),
     showHint: handleShowHint,
     demoMove: handleDemoMove,
     rewind: handleRewind,
+    playNext: () => {
+      soundEffects.playUiClick()
+      onPlayNext?.()
+    },
   }
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -883,7 +1045,16 @@ export function DualBoardArena({
         return
       }
       const cur = shortcutRef.current
-      if (!cur || cur.solved || cur.failed) return
+      if (!cur) return
+      if (cur.canPlayNext && e.key === 'Enter') {
+        if (target && (target.tagName === 'BUTTON' || target.tagName === 'A')) {
+          return
+        }
+        e.preventDefault()
+        cur.playNext()
+        return
+      }
+      if (cur.solved || cur.failed) return
       const key = e.key.toLowerCase()
       if (key === 'h' && !cur.hideHandHoldingHints) {
         e.preventDefault()
@@ -978,7 +1149,7 @@ export function DualBoardArena({
             </button>
 
             <div
-              className={`inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-mono ${
+              className={`inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-mono tabular-nums ${
                 effectiveMoves <= puzzle.parMoves
                   ? 'bg-[#81b64c]/15 border-[#81b64c]/45 text-[#a3d160]'
                   : 'bg-amber-500/15 border-amber-400/45 text-amber-300'
@@ -990,7 +1161,7 @@ export function DualBoardArena({
             {(singleSideColor || enforceSoloStakes) && movesRemaining !== null && (
               <div
                 data-testid="move-budget-chip"
-                className={`inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-mono font-bold ${
+                className={`inline-flex items-center min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-mono tabular-nums font-bold ${
                   movesRemaining <= 2
                     ? 'bg-rose-500/20 border-rose-400/60 text-rose-200 animate-pulse'
                     : 'bg-[#21201d] border-[#4a4742] text-stone-200'
@@ -1000,7 +1171,7 @@ export function DualBoardArena({
               </div>
             )}
 
-            <div className="inline-flex items-center gap-1 min-h-[36px] px-2 py-1 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-mono text-stone-200">
+            <div className="inline-flex items-center gap-1 min-h-[36px] px-2 py-1 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-mono tabular-nums text-stone-200">
               <Clock className="w-3.5 h-3.5 text-stone-400" />
               <span>{(elapsedMs / 1000).toFixed(1)}s</span>
             </div>
@@ -1036,6 +1207,8 @@ export function DualBoardArena({
       <div ref={outcomeBannerRef}>
         {solved && (() => {
           const displayEarnedCoins = Math.max(earnedCoinsOnSolve, coinReward)
+          const shownCoins = shouldSkipCoinRollup() ? displayEarnedCoins : animatedCoins
+          const victoryPraise = getVictoryPraise(starsCount, rewindsUsed, puzzle.id)
           if (suppressVictoryFx) {
             return (
               <div
@@ -1044,7 +1217,7 @@ export function DualBoardArena({
               >
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-5 h-5 text-[#a3d160] shrink-0" />
-                  <div className="text-xs text-stone-200">
+                  <div className="text-xs text-stone-200 tabular-nums">
                     <strong className="text-white">Board Completed</strong> · {effectiveMoves} moves
                     (Par {puzzle.parMoves}) · {(elapsedMs / 1000).toFixed(1)}s
                     {extraSolveBadge ? ` · ${extraSolveBadge}` : ''}
@@ -1086,16 +1259,34 @@ export function DualBoardArena({
                   <div className="w-11 h-11 rounded-xl bg-[#81b64c]/20 border border-[#81b64c]/50 flex items-center justify-center text-[#a3d160] shrink-0">
                     <CheckCircle2 className="w-6 h-6" />
                   </div>
-                  <div>
-                    <h3 className="text-lg font-extrabold text-white">
-                      Blueprint Recreated! {'★'.repeat(starsCount)}
-                      <span className="text-stone-600">{'★'.repeat(3 - starsCount)}</span>
-                    </h3>
-                    <p className="text-xs text-stone-300">
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-lg font-extrabold text-white">
+                        Blueprint Recreated! {'★'.repeat(starsCount)}
+                        <span className="text-stone-600">{'★'.repeat(3 - starsCount)}</span>
+                      </h3>
+                      {isNewPersonalBest && (
+                        <span
+                          data-testid="new-pb-badge"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400 text-stone-950 border border-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.45)]"
+                        >
+                          ★ NEW PERSONAL BEST!
+                        </span>
+                      )}
+                      {architectTitle && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#81b64c]/15 text-[#c8ea94] border border-[#81b64c]/40">
+                          {architectTitle}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs font-medium text-[#c8ea94]">
+                      {victoryPraise}
+                    </p>
+                    <p className="text-xs text-stone-300 tabular-nums">
                       Completed in {effectiveMoves} moves (Par {puzzle.parMoves}) ·{' '}
                       {(elapsedMs / 1000).toFixed(1)}s
                       {displayEarnedCoins > 0
-                        ? ` · +${displayEarnedCoins} Blueprint Coins!`
+                        ? ` · +${shownCoins} Blueprint Coins!`
                         : ''}
                       {extraSolveBadge ? ` · ${extraSolveBadge}` : ''}
                     </p>
@@ -1112,7 +1303,10 @@ export function DualBoardArena({
                     className="chess-btn-primary inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-lg text-sm cursor-pointer touch-manipulation"
                   >
                     <Sparkles className="w-4 h-4" />
-                    {playNextLabel}
+                    <span>{playNextLabel}</span>
+                    <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] leading-none rounded bg-black/25 border border-white/25 font-mono">
+                      Enter
+                    </kbd>
                   </button>
                 )}
               </div>
@@ -1218,7 +1412,7 @@ export function DualBoardArena({
               Racing Ghost: <strong>{incomingGhostChallenge.creatorName}</strong>
             </span>
           </div>
-          <div className="flex items-center gap-3 font-mono text-fuchsia-200">
+          <div className="flex items-center gap-3 font-mono tabular-nums text-fuchsia-200">
             <span>
               Ghost Progress: {ghostProgressCount} / {incomingGhostChallenge.ghostMoves.length} moves
             </span>
@@ -1247,7 +1441,7 @@ export function DualBoardArena({
         </div>
       )}
 
-      {/* Chess.com Style Split Workspace: Large Play Board (Left) + Reference & PGN Sidebar (Right) */}
+      {/* Split Studio Workspace: Large Play Board (Left) + Reference & Moves Sidebar (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Main Play Board Column */}
         <div className="lg:col-span-8 flex flex-col items-center gap-2">
@@ -1339,45 +1533,59 @@ export function DualBoardArena({
               singleSideColor === 'b' ? (opponentSkinId ?? skinId) : skinId
             const blackSideSkin: PieceSkinId =
               singleSideColor === 'b' ? skinId : (opponentSkinId ?? skinId)
-            const topSkinId = topColor === 'w' ? whiteSideSkin : blackSideSkin
-            const bottomSkinId = bottomColor === 'w' ? whiteSideSkin : blackSideSkin
+            const isTopTurn = currentChess.turn() === topColor && !solved && !failed
+            const isBottomTurn = currentChess.turn() === bottomColor && !solved && !failed
             return (
               <>
                 <div className={`${boardColumnClass} flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38]`}>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span
-                      className={`w-3.5 h-3.5 rounded-sm border ${
+                      className={`w-3.5 h-3.5 rounded-sm border shrink-0 ${
                         topColor === 'w'
                           ? 'bg-white border-stone-400'
                           : 'bg-[#2f2d2a] border-stone-500'
                       }`}
                     />
-                    <span className="text-xs font-bold text-stone-200">
-                      {singleSideColor
-                        ? `Opponent AI (${topColor === 'w' ? 'White' : 'Black'})`
-                        : 'Black Pieces'}{' '}
-                      {currentChess.turn() === topColor && !solved && !failed ? '· ACTIVE TURN' : ''}
-                    </span>
-                    {singleSideColor && rivalLabel && (
-                      <span
-                        data-testid="rival-level-badge"
-                        className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-400/40 text-rose-200"
-                      >
-                        {rivalLabel}
+                    {singleSideColor ? (
+                      <>
+                        {rivalLabel ? (
+                          <span
+                            data-testid="rival-level-badge"
+                            className="text-xs font-bold text-stone-100 truncate"
+                          >
+                            {rivalLabel}
+                          </span>
+                        ) : (
+                          <span className="text-xs font-bold text-stone-100">
+                            Rival
+                          </span>
+                        )}
+                        <span className="text-[10px] font-semibold text-stone-400">
+                          ({topColor === 'w' ? 'White' : 'Black'})
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-xs font-bold text-stone-200">
+                        Black
                       </span>
                     )}
-                    {opponentSkinId && (
+                    {isTopTurn && (
                       <span
-                        data-testid="opponent-skin-badge"
-                        className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-fuchsia-500/15 border border-fuchsia-400/35 text-fuchsia-200"
-                      >
-                        Pieces: {getPieceSkin(topSkinId).name}
-                      </span>
+                        aria-hidden="true"
+                        className="w-2 h-2 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)] animate-pulse shrink-0"
+                      />
                     )}
+                    <CapturedPiecesStrip
+                      chess={currentChess}
+                      side={topColor}
+                      whiteSkinId={whiteSideSkin}
+                      blackSkinId={blackSideSkin}
+                    />
                   </div>
-                  {currentChess.turn() === topColor && !solved && !failed && (
-                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-sky-600 text-white">
-                      {singleSideColor ? 'AI Thinking...' : 'Black to Move'}
+                  {isTopTurn && (
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 border border-sky-400/40">
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-pulse" />
+                      {singleSideColor ? 'Thinking…' : 'Black to Move'}
                     </span>
                   )}
                 </div>
@@ -1404,6 +1612,7 @@ export function DualBoardArena({
                       : null
                   }
                   lastMove={lastMove}
+                  flowStreak={lockStreak}
                   onSelectPiece={(p) => setSelectedPiece(p)}
                   onAttemptMove={executeMove}
                   onNudge={(msg) => setNudge(msg)}
@@ -1412,29 +1621,31 @@ export function DualBoardArena({
 
                 {/* Bottom Player Plate */}
                 <div className={`${boardColumnClass} flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38]`}>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span
-                      className={`w-3.5 h-3.5 rounded-sm border ${
+                      className={`w-3.5 h-3.5 rounded-sm border shrink-0 ${
                         bottomColor === 'w'
                           ? 'bg-white border-stone-400'
                           : 'bg-[#2f2d2a] border-stone-500'
                       }`}
                     />
-                    <span className="text-xs font-bold text-stone-200">
+                    <span className="text-xs font-bold text-stone-100">
                       {singleSideColor
                         ? `You (${bottomColor === 'w' ? 'White' : 'Black'})`
-                        : 'White Pieces'}{' '}
-                      {currentChess.turn() === bottomColor && !solved && !failed ? '· ACTIVE TURN' : ''}
+                        : 'White'}
                     </span>
-                    {opponentSkinId && (
+                    {isBottomTurn && (
                       <span
-                        data-testid="player-cosmetics-badge"
-                        className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#81b64c]/15 border border-[#81b64c]/40 text-[#a3d160]"
-                      >
-                        Your Pieces: {getPieceSkin(bottomSkinId).name} · Your Board:{' '}
-                        {getBoardTheme(boardThemeId).name}
-                      </span>
+                        aria-hidden="true"
+                        className="w-2 h-2 rounded-full bg-[#81b64c] shadow-[0_0_8px_rgba(129,182,76,0.85)] animate-pulse shrink-0"
+                      />
                     )}
+                    <CapturedPiecesStrip
+                      chess={currentChess}
+                      side={bottomColor}
+                      whiteSkinId={whiteSideSkin}
+                      blackSkinId={blackSideSkin}
+                    />
                   </div>
                   <div className="flex items-center gap-2">
                     {currentChess.inCheck() && (
@@ -1442,8 +1653,9 @@ export function DualBoardArena({
                         IN CHECK
                       </span>
                     )}
-                    {currentChess.turn() === bottomColor && !solved && !failed && (
-                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-[#81b64c] text-white">
+                    {isBottomTurn && (
+                      <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#81b64c]/20 text-[#c8ea94] border border-[#81b64c]/45">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#a3d160]" />
                         {singleSideColor ? 'Your Turn' : 'White to Move'}
                       </span>
                     )}
@@ -1515,13 +1727,14 @@ export function DualBoardArena({
             )}
             <button
               type="button"
-              title="Rewind (U)"
+              title="Rewind 1 move (+2 move penalty) (U)"
               onClick={handleRewind}
               disabled={fenHistory.length <= 1 || solved || Boolean(failed) || isRewindBlockedByBudget}
               className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg bg-[#302e2b] hover:bg-[#3d3b38] disabled:opacity-40 text-stone-200 border border-[#4a4742] text-xs font-semibold transition cursor-pointer touch-manipulation"
             >
               <Undo2 className="w-3.5 h-3.5" />
-              Rewind
+              <span>Rewind</span>
+              <span className="text-[10px] font-mono text-amber-300/80">(+2)</span>
               <kbd className="hidden sm:inline-block px-1 py-0.5 text-[10px] leading-none rounded bg-black/30 border border-[#4a4742] font-mono">
                 U
               </kbd>
@@ -1537,7 +1750,7 @@ export function DualBoardArena({
           </div>
         </div>
 
-        {/* Side Column: Target Blueprint + Progress + 2-Column PGN + Extra Panel */}
+        {/* Side Column: Target Blueprint + Progress + 2-Column Moves + Extra Panel */}
         <div className="lg:col-span-4 space-y-3">
           {/* Progress Card */}
           <div className="rc-card p-3.5">
@@ -1547,7 +1760,7 @@ export function DualBoardArena({
                   ? `Your Formation: ${matchEval.matchedCount} / ${matchEval.totalCount}`
                   : `Blueprint Match: ${matchEval.matchedCount} / ${matchEval.totalCount}`}
               </span>
-              <span className="font-mono font-bold text-[#a3d160]">
+              <span className="font-mono tabular-nums font-bold text-[#a3d160]">
                 {matchEval.proximityPoints} / 1000 pts
               </span>
             </div>
@@ -1606,12 +1819,12 @@ export function DualBoardArena({
 
           {extraRightPanel}
 
-          {/* Classic Chess.com 2-Column Move Table */}
+          {/* 2-Column Moves Played Table */}
           <div className="rc-card p-3.5">
             <div className="flex items-center justify-between text-xs font-bold text-white mb-2">
-              <span>Move History ({sanHistory.length} plies)</span>
+              <span className="tabular-nums">Moves Played ({sanHistory.length})</span>
               {rewindsUsed > 0 && (
-                <span className="text-amber-300 text-[11px]">
+                <span className="text-amber-300 text-[11px] tabular-nums">
                   +{rewindsUsed * 2} rewind penalty
                 </span>
               )}
@@ -1619,10 +1832,10 @@ export function DualBoardArena({
             {moveRows.length === 0 ? (
               <p className="text-xs text-stone-400">
                 {singleSideColor === 'b'
-                  ? 'Opponent AI (White) opens first, then move your Black pieces from the bottom!'
+                  ? `${rivalLabel ? rivalLabel : 'Your rival'} opens first as White — then tap or drag any Black piece from the bottom.`
                   : singleSideColor === 'w'
-                    ? 'Click any White piece on your Play Board — Opponent AI will reply as Black!'
-                    : 'Click any White piece on your Play Board to begin reconstructing this chess position.'}
+                    ? `Tap or drag any White piece to begin — ${rivalLabel ? rivalLabel : 'your rival'} will answer as Black.`
+                    : 'Tap or drag any White piece to begin.'}
               </p>
             ) : (
               <div

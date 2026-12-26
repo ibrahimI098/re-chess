@@ -14,6 +14,7 @@ import {
   Pointer,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Target,
   Undo2,
   Users,
@@ -21,9 +22,16 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
+import { CapturedPiecesStrip } from '../components/CapturedPiecesStrip'
+import { CharacterPortrait } from '../components/CharacterPortrait'
 import { ChessBoardView } from '../components/ChessBoardView'
 import { ViewModeToggle } from '../components/ViewModeToggle'
-import { getBoardTheme, getPieceSkin } from '../config/cosmetics'
+import {
+  getCharacter,
+  pickCharacterLine,
+  type CharacterExpression,
+  type CharacterId,
+} from '../data/characters'
 import { generateBlueprint } from '../engine/blueprintGenerator'
 import { getNextGuidedHint, getPieceMovementGuide } from '../engine/hintAndBot'
 import { checkTargetFeasibility, evaluateTargetMatch } from '../engine/scoringAndFeasibility'
@@ -45,6 +53,7 @@ import type {
   TargetMode,
   VfxId,
 } from '../types/game'
+import { haptics } from '../utils/haptics'
 
 interface CoopArenaViewProps {
   profile: PlayerProfile
@@ -69,6 +78,12 @@ const QUICK_MENTOR_CHATS = [
   'Great teamwork move!',
 ]
 
+function getSynergyComboLabel(combo: number): string {
+  if (combo >= 4) return `${combo}× Pure Harmony!`
+  if (combo === 3) return '3× Telepathy Flow!'
+  return `${combo}× In Sync!`
+}
+
 export function CoopArenaView({
   profile,
   skinId,
@@ -79,6 +94,9 @@ export function CoopArenaView({
   onToggleGhostDefault,
   onCoopCompleted,
 }: CoopArenaViewProps) {
+  const gmAria = useMemo(() => getCharacter('gm-aria'), [])
+  const sam = useMemo(() => getCharacter('sam'), [])
+
   const [difficulty, setDifficulty] = useState<CoopDifficulty>('easy')
   const [partnerMode, setPartnerMode] = useState<PartnerMode>('learner-ai')
   const [targetMode, setTargetMode] = useState<TargetMode>('spotlight')
@@ -98,6 +116,13 @@ export function CoopArenaView({
   const [deadEndReason, setDeadEndReason] = useState<string | null>(null)
   const [nudge, setNudge] = useState<string | null>(null)
 
+  // Team Synergy Combo & Expressive Partner Reactions
+  const [synergyCombo, setSynergyCombo] = useState(0)
+  const [peakSynergy, setPeakSynergy] = useState(0)
+  const [partnerReaction, setPartnerReaction] = useState<string>(() => gmAria.intro)
+  const [partnerExpression, setPartnerExpression] = useState<CharacterExpression>('neutral')
+  const movesSinceLockRef = useRef(0)
+
   const [roomState, setRoomState] = useState<MultiplayerRoomState | null>(null)
   const [joinCodeInput, setJoinCodeInput] = useState('')
   const [myRoomSide, setMyRoomSide] = useState<Color>('w')
@@ -107,6 +132,10 @@ export function CoopArenaView({
   const solvedRef = useRef(false)
   const deadEndRef = useRef<string | null>(null)
   const coopRole = getCoopRoleForElo(profile.competitiveElo)
+
+  const activePartnerId: CharacterId | null =
+    partnerMode === 'learner-ai' ? 'gm-aria' : partnerMode === 'mentor-ai' ? 'sam' : null
+  const activePartner = activePartnerId === 'gm-aria' ? gmAria : activePartnerId === 'sam' ? sam : null
 
   useEffect(() => {
     mentorPingRef.current = mentorPing
@@ -208,6 +237,17 @@ export function CoopArenaView({
     setSolved(false)
     setDeadEndReason(null)
     setNudge(null)
+    setSynergyCombo(0)
+    setPeakSynergy(0)
+    movesSinceLockRef.current = 0
+
+    if (partnerMode === 'learner-ai') {
+      setPartnerReaction(gmAria.intro)
+      setPartnerExpression('neutral')
+    } else if (partnerMode === 'mentor-ai') {
+      setPartnerReaction(sam.intro)
+      setPartnerExpression('neutral')
+    }
 
     if (partnerMode === 'room' && roomState) {
       void updateMultiplayerRoom(roomState.roomCode, (prev) => ({
@@ -224,11 +264,11 @@ export function CoopArenaView({
         ? []
         : [
             {
-              sender: partnerMode === 'learner-ai' ? 'GM_Aria (2180)' : 'System',
+              sender: partnerMode === 'learner-ai' ? gmAria.name : 'Table Note',
               text:
                 partnerMode === 'learner-ai'
-                  ? 'Welcome! I am playing Black as your Mentor. Follow the glowing suggestion to build our opening!'
-                  : 'You are the High-Elo Mentor (White). Send board pings or coaching tips to guide Rookie_Sam (Black)!',
+                  ? gmAria.intro
+                  : `You’re coaching ${sam.name} (Black)! Send board pings or quick tips to guide every move.`,
             },
           ]
     )
@@ -263,6 +303,8 @@ export function CoopArenaView({
           setSolved(false)
           setDeadEndReason(null)
           setNudge(null)
+          setSynergyCombo(0)
+          movesSinceLockRef.current = 0
         } else {
           const syncedChess = new Chess(updated.sharedFen)
           const syncedEval = evaluateTargetMatch(
@@ -275,12 +317,14 @@ export function CoopArenaView({
             setSolved(true)
             setDeadEndReason(null)
             soundEffects.playVictory()
+            haptics.victory()
             fireConfetti({ particleCount: 70, spread: 75, y: 0.6 })
             onCoopCompleted(coinReward, karmaReward)
           } else if (!syncedEval.isComplete) {
             const dead = detectDeadEnd(syncedChess)
             if (dead && !deadEndRef.current) {
               setDeadEndReason(dead)
+              setSynergyCombo(0)
               soundEffects.playDefeat()
             } else if (!dead) {
               setDeadEndReason(null)
@@ -333,10 +377,32 @@ export function CoopArenaView({
     }
 
     const ev = evaluateTargetMatch(next, puzzle.targetFen, puzzle.targetMode, puzzle.targetSpecs)
+    const targetLockedIn = ev.matchedCount > matchEval.matchedCount
+
+    // Team Synergy Combo climbs whenever White & Black lock targets cleanly together (with a 1-move setup bridge)
+    let nextSynergy = synergyCombo
+    if (targetLockedIn) {
+      nextSynergy = synergyCombo + 1
+      movesSinceLockRef.current = 0
+      setSynergyCombo(nextSynergy)
+      setPeakSynergy((prev) => Math.max(prev, nextSynergy))
+    } else {
+      movesSinceLockRef.current += 1
+      if (movesSinceLockRef.current >= 2) {
+        nextSynergy = 0
+        setSynergyCombo(0)
+      }
+    }
+
     if (ev.isComplete) {
       setSolved(true)
       setDeadEndReason(null)
+      if (activePartner) {
+        setPartnerExpression('cheering')
+        setPartnerReaction(pickCharacterLine(activePartner, 'onVictory', seedIndex + nextSan.length))
+      }
       soundEffects.playVictory()
+      haptics.victory()
       fireConfetti({ particleCount: 70, spread: 75, y: 0.6 })
       onCoopCompleted(coinReward, karmaReward)
       return
@@ -345,27 +411,55 @@ export function CoopArenaView({
     const dead = detectDeadEnd(next)
     if (dead) {
       setDeadEndReason(dead)
+      setSynergyCombo(0)
+      if (activePartner) {
+        setPartnerExpression('neutral')
+        setPartnerReaction(pickCharacterLine(activePartner, 'onDefeat', seedIndex + nextSan.length))
+      }
       soundEffects.playDefeat()
+      haptics.blocked()
       return
     }
 
-    const targetLockedIn = ev.matchedCount > matchEval.matchedCount
+    // Lively partner reaction lines & portrait expressions
+    if (activePartner) {
+      if (targetLockedIn) {
+        setPartnerExpression(nextSynergy >= 3 ? 'cheering' : 'impressed')
+        setPartnerReaction(pickCharacterLine(activePartner, 'onFlowStreak', seedIndex + nextSan.length))
+      } else if (ev.totalCount - ev.matchedCount === 1) {
+        setPartnerExpression('impressed')
+        setPartnerReaction(pickCharacterLine(activePartner, 'onCloseCall', seedIndex + nextSan.length))
+      } else if (moved.color === partnerSide) {
+        setPartnerExpression('neutral')
+        setPartnerReaction(pickCharacterLine(activePartner, 'onRivalCounter', seedIndex + nextSan.length))
+      } else {
+        setPartnerExpression('neutral')
+        setPartnerReaction(pickCharacterLine(activePartner, 'onEncouragement', seedIndex + nextSan.length))
+      }
+    }
+
     if (next.inCheck()) {
       soundEffects.playCheck()
+      haptics.capture()
     } else if (isPromotion) {
       soundEffects.playPromote()
+      haptics.lockIn(2)
     } else if (isCastle) {
       soundEffects.playCastle()
+      haptics.move()
     } else if (targetLockedIn) {
-      soundEffects.playSnapMatch()
+      soundEffects.playSnapMatch(Math.max(1, nextSynergy))
+      haptics.lockIn(Math.max(1, nextSynergy))
     } else if (moved.captured) {
-      soundEffects.playCapture()
+      soundEffects.playCapture(undefined, moved.piece)
+      haptics.capture()
     } else {
-      soundEffects.playMove()
+      soundEffects.playMove(undefined, moved.piece)
+      haptics.move()
     }
 
     if (targetLockedIn && (next.inCheck() || isPromotion || isCastle)) {
-      soundEffects.playSnapMatch()
+      soundEffects.playSnapMatch(Math.max(1, nextSynergy))
     }
   }
 
@@ -374,9 +468,9 @@ export function CoopArenaView({
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current)
     soundEffects.playUiClick()
 
-    // Rewind back to the player's own turn cleanly (2 plies if AI already replied, else 1 ply)
-    const pliesToPop = chess.turn() === mySide && sanHistory.length >= 2 ? 2 : 1
-    const targetLen = Math.max(0, sanHistory.length - pliesToPop)
+    // Step back cleanly to your own turn (2 moves if partner already replied, else 1 move)
+    const movesToPop = chess.turn() === mySide && sanHistory.length >= 2 ? 2 : 1
+    const targetLen = Math.max(0, sanHistory.length - movesToPop)
     const nextSan = sanHistory.slice(0, targetLen)
     const nextFenHistory = fenHistory.slice(0, targetLen + 1)
     const restoredFen = nextFenHistory[nextFenHistory.length - 1] ?? new Chess().fen()
@@ -387,14 +481,20 @@ export function CoopArenaView({
     setLastMove(null)
     setDeadEndReason(null)
     setMentorPing(null)
+    setSynergyCombo(0)
+    movesSinceLockRef.current = 0
+    if (activePartner) {
+      setPartnerExpression('neutral')
+      setPartnerReaction(pickCharacterLine(activePartner, 'onEncouragement', targetLen + seedIndex))
+    }
     setNudge(
-      pliesToPop === 2
-        ? 'Rewound your last turn (and partner reply) — try a different cooperative move!'
-        : 'Rewound 1 ply — try a different move!'
+      movesToPop === 2
+        ? 'Stepped back 1 full turn — try a different cooperative move!'
+        : 'Stepped back 1 move — try a different move!'
     )
   }
 
-  // Easy Mentor AI Guidance on User's Turn (GM_Aria pings best White move)
+  // Easy Mentor AI Guidance on User's Turn (GM Aria pings best White move)
   useEffect(() => {
     if (
       solved ||
@@ -417,7 +517,7 @@ export function CoopArenaView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fen, solved, deadEndReason, isSilentHard, partnerMode])
 
-  // Helper to choose a natural Rookie_Sam move when unpinged in Easy mode so Mentor pings genuinely help
+  // Helper to choose a natural Sam move when unpinged in Easy mode so Mentor pings genuinely help
   const chooseRookieNaturalMove = (
     currentChess: Chess,
     optimalFrom?: Square,
@@ -440,7 +540,6 @@ export function CoopArenaView({
     })
 
     if (safeAlternatives.length === 0) return null
-    // Prefer gentle knight/bishop/center-pawn moves so it feels like a real 680-Elo learner
     const developing = safeAlternatives.filter(
       (m) => m.piece === 'n' || m.piece === 'b' || (m.piece === 'p' && !m.captured)
     )
@@ -457,7 +556,7 @@ export function CoopArenaView({
     aiTimerRef.current = window.setTimeout(() => {
       const activePing = mentorPingRef.current
 
-      // If High-Elo Mentor pinged a legal move in Easy mode, Rookie_Sam follows it!
+      // If Mentor pinged a legal move in Easy mode, Sam follows it!
       if (!isSilentHard && partnerMode === 'mentor-ai' && activePing) {
         const legal = chess.moves({ verbose: true })
         const pinged = legal.find(
@@ -467,7 +566,7 @@ export function CoopArenaView({
           applySharedMove(pinged.from, pinged.to, pinged.promotion)
           setChatLog((prev) => [
             ...prev.slice(-6),
-            { sender: 'Rookie_Sam (680)', text: `Got it! Moving ${pinged.san} just like you showed.` },
+            { sender: sam.name, text: `Got it! Moving ${pinged.san} just like you showed.` },
           ])
           return
         }
@@ -475,7 +574,7 @@ export function CoopArenaView({
 
       const best = getNextGuidedHint(chess, puzzle, sanHistory)
 
-      // In Easy Mentor mode, if the Mentor did NOT ping Rookie_Sam, Rookie_Sam occasionally hesitates & tries an imprecise developing move
+      // In Easy Mentor mode, if the Mentor did NOT ping Sam, Sam occasionally tries an imprecise developing move
       if (
         !isSilentHard &&
         partnerMode === 'mentor-ai' &&
@@ -488,7 +587,7 @@ export function CoopArenaView({
           setChatLog((prev) => [
             ...prev.slice(-6),
             {
-              sender: 'Rookie_Sam (680)',
+              sender: sam.name,
               text: `Hmm, I wasn't sure without a ping — trying ${rookieMove.san}! Ping me a move next turn?`,
             },
           ])
@@ -502,7 +601,7 @@ export function CoopArenaView({
           setChatLog((prev) => [
             ...prev.slice(-6),
             {
-              sender: 'Rookie_Sam (680)',
+              sender: sam.name,
               text: `I think ${best.moveSan} moves us closer to the blueprint!`,
             },
           ])
@@ -537,7 +636,6 @@ export function CoopArenaView({
 
   const handlePingForPartner = () => {
     if (isSilentHard || isBoardHalted) return
-    // Compute the best upcoming partner move (either right now if partner's turn, or after 1 sample White step)
     const evalChess = new Chess(fen)
     const evalSans = [...sanHistory]
     if (evalChess.turn() === mySide) {
@@ -550,6 +648,7 @@ export function CoopArenaView({
     const partnerHint = getNextGuidedHint(evalChess, puzzle, evalSans)
     if (partnerHint && !partnerHint.recommendRewind) {
       soundEffects.playSnapMatch()
+      haptics.claim()
       const partnerLabel = partnerSide === 'b' ? 'Black' : 'White'
       const ping: MentorPing = {
         from: partnerHint.from,
@@ -558,6 +657,10 @@ export function CoopArenaView({
         timestamp: Date.now(),
       }
       setMentorPing(ping)
+      if (activePartnerId === 'sam') {
+        setPartnerExpression('impressed')
+        setPartnerReaction(`Ooh, ${partnerHint.from} → ${partnerHint.to}! I see the plan!`)
+      }
       setChatLog((prev) => [...prev.slice(-6), { sender: 'You (Mentor)', text: ping.message }])
       if (partnerMode === 'room' && roomState) {
         void updateMultiplayerRoom(roomState.roomCode, (prev) => ({
@@ -576,6 +679,10 @@ export function CoopArenaView({
     if (isSilentHard) return
     soundEffects.playUiClick()
     setChatLog((prev) => [...prev.slice(-6), { sender: `${profile.displayName} (Mentor)`, text }])
+    if (activePartner) {
+      setPartnerExpression('cheering')
+      setPartnerReaction(pickCharacterLine(activePartner, 'onFlowStreak', chatLog.length + seedIndex))
+    }
     if (partnerMode === 'room' && roomState) {
       void updateMultiplayerRoom(roomState.roomCode, (prev) => ({
         ...prev,
@@ -620,6 +727,8 @@ export function CoopArenaView({
     setSolved(false)
     setDeadEndReason(null)
     setLastMove(null)
+    setSynergyCombo(0)
+    movesSinceLockRef.current = 0
   }
 
   const handleJoinCoopRoom = async () => {
@@ -646,6 +755,8 @@ export function CoopArenaView({
     setSolved(false)
     setDeadEndReason(null)
     setLastMove(null)
+    setSynergyCombo(0)
+    movesSinceLockRef.current = 0
   }
 
   const isPartnerThinking =
@@ -670,13 +781,12 @@ export function CoopArenaView({
                 </span>
               </div>
               <p className="text-xs text-stone-400">
-                One shared board! White and Black cooperate to reconstruct the Real-Chess Blueprint together.
+                One shared board! White and Black cooperate to sculpt the blueprint side by side.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            {/* Easy vs Hard Silent Telepathy Toggle (flex-wrap so it never overflows 375px) */}
             <ViewModeToggle value={viewMode} onChange={onChangeViewMode} size="sm" />
 
             <div className="flex flex-wrap rounded-lg bg-[#21201d] p-0.5 border border-[#3d3b38] gap-0.5 max-w-full">
@@ -753,13 +863,14 @@ export function CoopArenaView({
                 setPartnerMode('learner-ai')
                 setRoomState(null)
               }}
-              className={`px-3 min-h-[40px] rounded-lg font-bold border cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-2.5 min-h-[40px] rounded-lg font-bold border cursor-pointer ${
                 partnerMode === 'learner-ai'
                   ? 'bg-[#81b64c]/20 border-[#81b64c] text-[#a3d160]'
                   : 'bg-[#21201d] border-[#3d3b38] text-stone-300'
               }`}
             >
-              You (White) + AI Mentor GM_Aria (2180)
+              <CharacterPortrait characterId="gm-aria" size="sm" className="w-6 h-6" />
+              <span>You + {gmAria.name} · {gmAria.title}</span>
             </button>
             <button
               type="button"
@@ -768,13 +879,14 @@ export function CoopArenaView({
                 setPartnerMode('mentor-ai')
                 setRoomState(null)
               }}
-              className={`px-3 min-h-[40px] rounded-lg font-bold border cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-2.5 min-h-[40px] rounded-lg font-bold border cursor-pointer ${
                 partnerMode === 'mentor-ai'
                   ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                   : 'bg-[#21201d] border-[#3d3b38] text-stone-300'
               }`}
             >
-              You (Mentor) + AI Rookie_Sam (680)
+              <CharacterPortrait characterId="sam" size="sm" className="w-6 h-6" />
+              <span>Coach {sam.name} · {sam.title}</span>
             </button>
             <button
               type="button"
@@ -809,14 +921,14 @@ export function CoopArenaView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Ply Depth Selector (4 · 6 · 8 moves) */}
+            {/* Move Depth Selector (4 · 6 · 8 moves) */}
             <div
               data-testid="coop-ply-selector"
               className="flex flex-wrap items-center rounded-lg bg-[#21201d] p-0.5 border border-[#3d3b38] gap-0.5"
               role="group"
               aria-label="Blueprint depth in moves"
             >
-              <span className="px-2 text-[11px] font-semibold text-stone-400">Depth:</span>
+              <span className="px-2 text-[11px] font-semibold text-stone-400">Length:</span>
               {COOP_PLY_OPTIONS.map((depth) => (
                 <button
                   key={depth}
@@ -848,7 +960,7 @@ export function CoopArenaView({
               className="px-2.5 min-h-[40px] max-w-full rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs font-bold text-stone-200"
             >
               <option value="spotlight">Spotlight Pieces</option>
-              <option value="lit-cells">Lit Cells</option>
+              <option value="lit-cells">Zone Targets</option>
               <option value="full-board">Full Blueprint</option>
             </select>
             <input
@@ -876,14 +988,28 @@ export function CoopArenaView({
           className="rounded-xl bg-[#302e2b] border-2 border-[#81b64c] p-4 flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <CheckCircle2 className="w-7 h-7 text-[#a3d160] shrink-0" />
+            {activePartnerId ? (
+              <CharacterPortrait
+                characterId={activePartnerId}
+                expression="cheering"
+                size="md"
+              />
+            ) : (
+              <CheckCircle2 className="w-7 h-7 text-[#a3d160] shrink-0" />
+            )}
             <div className="min-w-0">
               <div className="text-base font-extrabold text-white">
                 Co-op Blueprint Complete! ({sanHistory.length} shared moves)
               </div>
               <div className="text-xs text-stone-300">
                 Earned +{coinReward} Blueprint Coins &amp; +{karmaReward} Mentor Karma!
+                {peakSynergy >= 2 ? ` · Peak Synergy: ${getSynergyComboLabel(peakSynergy)}` : ''}
               </div>
+              {activePartner && (
+                <div className="text-xs italic text-emerald-200/90 mt-0.5">
+                  {activePartner.name}: &ldquo;{partnerReaction}&rdquo;
+                </div>
+              )}
             </div>
           </div>
           <button
@@ -973,7 +1099,7 @@ export function CoopArenaView({
               >
                 <div className="w-full flex items-center justify-between gap-2 text-[11px] text-stone-300">
                   <span className="font-bold text-white truncate">{puzzle.title}</span>
-                  <span className="font-mono text-stone-400 shrink-0">{activePlyCount} ply</span>
+                  <span className="font-mono text-stone-400 shrink-0">{activePlyCount} moves</span>
                 </div>
                 <ChessBoardView
                   chess={targetChess}
@@ -996,26 +1122,59 @@ export function CoopArenaView({
             )}
           </div>
 
+          {/* Partner Plate (Top) — clean with expressive CharacterPortrait & CapturedPiecesStrip */}
           <div className={`${boardSizeClass} flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs`}>
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span className="font-bold text-stone-200">
+              {activePartnerId ? (
+                <CharacterPortrait
+                  characterId={activePartnerId}
+                  expression={partnerExpression}
+                  size="sm"
+                />
+              ) : (
+                <span
+                  className={`w-3 h-3 rounded-sm border shrink-0 ${
+                    partnerSide === 'b'
+                      ? 'bg-[#2f2d2a] border-stone-500'
+                      : 'bg-white border-stone-400'
+                  }`}
+                />
+              )}
+              <span className="font-bold text-stone-100 truncate">
                 {partnerSide === 'b'
-                  ? partnerMode === 'learner-ai'
-                    ? 'Partner (Black): GM_Aria · 2180 Elo'
-                    : partnerMode === 'mentor-ai'
-                      ? 'Partner (Black): Rookie_Sam · 680 Elo'
-                      : 'Partner (Black): Live Player'
+                  ? activePartner
+                    ? `${activePartner.name} · ${activePartner.title}${activePartner.eloTag ? ` (${activePartner.eloTag})` : ''}`
+                    : 'Partner (Black): Live Player'
                   : 'Partner (White): Live Host'}
               </span>
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-fuchsia-500/15 border border-fuchsia-400/35 text-fuchsia-200">
-                Pieces: {getPieceSkin(partnerSkinId).name}
-              </span>
+              <CapturedPiecesStrip
+                chess={chess}
+                side={partnerSide}
+                whiteSkinId={coopWhiteSkin}
+                blackSkinId={coopBlackSkin}
+              />
             </div>
-            {chess.turn() === partnerSide && !isBoardHalted && (
-              <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 font-bold">
-                {isPartnerThinking ? 'Partner Thinking…' : 'Partner Turn'}
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {synergyCombo >= 2 && (
+                <span
+                  data-testid="coop-synergy-combo"
+                  className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                    synergyCombo >= 3
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/60'
+                      : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/60'
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  {getSynergyComboLabel(synergyCombo)}
+                </span>
+              )}
+              {chess.turn() === partnerSide && !isBoardHalted && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 font-bold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-pulse" />
+                  {isPartnerThinking ? 'Thinking…' : 'Partner Turn'}
+                </span>
+              )}
+            </div>
           </div>
 
           <ChessBoardView
@@ -1038,21 +1197,32 @@ export function CoopArenaView({
                 : null
             }
             lastMove={lastMove}
+            flowStreak={synergyCombo}
             onSelectPiece={(p) => setSelectedPiece(p)}
             onAttemptMove={(from, to, promo) => applySharedMove(from, to, promo)}
             onNudge={(msg) => setNudge(msg)}
             sizeClass={boardSizeClass}
           />
 
+          {/* Player Plate (Bottom) — clean with CapturedPiecesStrip, zero cosmetic badge soup */}
           <div className={`${boardSizeClass} flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#21201d] border border-[#3d3b38] text-xs`}>
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span className="font-bold text-white">
+              <span
+                className={`w-3 h-3 rounded-sm border shrink-0 ${
+                  mySide === 'w'
+                    ? 'bg-white border-stone-400'
+                    : 'bg-[#2f2d2a] border-stone-500'
+                }`}
+              />
+              <span className="font-bold text-white truncate">
                 You ({mySide === 'w' ? 'White' : 'Black'}): {profile.displayName}
               </span>
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#81b64c]/15 border border-[#81b64c]/40 text-[#a3d160]">
-                Your Pieces: {getPieceSkin(skinId).name} · Your Board:{' '}
-                {getBoardTheme(boardThemeId).name}
-              </span>
+              <CapturedPiecesStrip
+                chess={chess}
+                side={mySide}
+                whiteSkinId={coopWhiteSkin}
+                blackSkinId={coopBlackSkin}
+              />
             </div>
             <div className="flex items-center gap-2">
               {chess.inCheck() && !isBoardHalted && (
@@ -1061,7 +1231,8 @@ export function CoopArenaView({
                 </span>
               )}
               {chess.turn() === mySide && !isBoardHalted && (
-                <span className="px-2 py-0.5 rounded bg-[#81b64c] text-white font-bold">
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#81b64c] text-white font-bold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
                   Your Turn
                 </span>
               )}
@@ -1074,11 +1245,12 @@ export function CoopArenaView({
               {canUsePracticeHelper ? (
                 <button
                   type="button"
+                  data-testid="coop-ask-partner-btn"
                   disabled={isBoardHalted}
                   onClick={handlePlaytestStep}
                   className="chess-btn-primary inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[40px] rounded-lg disabled:opacity-40 text-xs cursor-pointer"
                 >
-                  <Wand2 className="w-3.5 h-3.5" /> Easy Practice · Play 1 Step
+                  <Wand2 className="w-3.5 h-3.5" /> Ask Partner for a Move
                 </button>
               ) : (
                 <span
@@ -1129,15 +1301,40 @@ export function CoopArenaView({
           )}
         </div>
 
-        {/* Right Side: Pure Target Board + Mentor Comms / Silent Telepathy Lock */}
+        {/* Right Side: Partner Persona Card + Progress + Mentor Comms / Silent Telepathy Lock + Target Board */}
         <div className="lg:col-span-4 space-y-3">
-          {/* Progress */}
-          <div className="rc-card p-3.5">
-            <div className="flex items-center justify-between text-xs mb-1.5">
+          {/* Warm Partner Persona & Live Reaction Card */}
+          {activePartner && activePartnerId && (
+            <div
+              data-testid="coop-partner-card"
+              className="rounded-xl bg-[#302e2b] border border-[#4a4742] p-3.5 flex items-start gap-3"
+            >
+              <CharacterPortrait
+                characterId={activePartnerId}
+                expression={partnerExpression}
+                size="md"
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-xs font-extrabold text-white">{activePartner.name}</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-400/35">
+                    {activePartner.title}
+                  </span>
+                </div>
+                <p className="text-xs italic text-stone-200 leading-relaxed">
+                  &ldquo;{partnerReaction}&rdquo;
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Progress & Team Synergy */}
+          <div className="rc-card p-3.5 space-y-2">
+            <div className="flex items-center justify-between text-xs">
               <span className="font-bold text-white">
                 Shared Match: {matchEval.matchedCount} / {matchEval.totalCount}
               </span>
-              <span className="font-mono font-bold text-[#a3d160]">
+              <span className="font-mono font-bold text-[#a3d160] tabular-nums">
                 {matchEval.proximityPoints} / 1000 pts
               </span>
             </div>
@@ -1146,6 +1343,16 @@ export function CoopArenaView({
                 className="h-full bg-[#81b64c] transition-all duration-300"
                 style={{ width: `${Math.round(matchEval.proximityRatio * 100)}%` }}
               />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-stone-400">
+              <span>Team Synergy</span>
+              <span className="font-bold text-amber-300">
+                {synergyCombo >= 2
+                  ? getSynergyComboLabel(synergyCombo)
+                  : synergyCombo === 1
+                    ? '1× Locked — keep the rhythm!'
+                    : 'Lock consecutive targets to build flow'}
+              </span>
             </div>
           </div>
 
@@ -1225,7 +1432,7 @@ export function CoopArenaView({
           <div className="rc-card p-3.5 flex flex-col items-center gap-2">
             <div className="w-full flex items-center justify-between text-xs gap-2">
               <span className="font-bold text-white truncate">{puzzle.title}</span>
-              <ViewModeToggle value={viewMode} onChange={onChangeViewMode} size="sm" />
+              <span className="text-[11px] font-mono text-stone-400 shrink-0">{activePlyCount} moves</span>
             </div>
             <ChessBoardView
               chess={targetChess}

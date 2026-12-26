@@ -14,6 +14,7 @@ import { soundEffects } from '../audio/soundEffects'
 import type { PieceSkinId } from '../types/game'
 import { fireConfetti } from '../utils/celebration'
 import { ChessPieceSvg } from './pieces/ChessPieceSvg'
+import { CharacterPortrait } from './CharacterPortrait'
 
 /**
  * Snapshot after 1. e4 e5 — White's Knight on g1 hops to f3 to sculpt
@@ -157,21 +158,28 @@ export function MiniOnboardingBoard({
     >
       {/* Clean top header bar — keeps Dismiss button well clear of the 8x8 board on mobile */}
       <div className="flex items-center justify-between gap-2">
-        {!solved ? (
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-extrabold bg-emerald-500/15 text-emerald-400 border border-emerald-500/35">
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>10-Second Interactive Demo · 1 Move</span>
-          </div>
-        ) : (
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-amber-400/15 text-amber-300 border border-amber-400/40">
-            <Coins className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {rewardedThisSession
-                ? `+${WELCOME_COINS} Welcome Coins Earned!`
-                : 'Target Locked In!'}
-            </span>
-          </div>
-        )}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <CharacterPortrait
+            characterId="coach-clara"
+            expression={solved ? 'cheering' : 'neutral'}
+            size="sm"
+          />
+          {!solved ? (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-extrabold bg-emerald-500/15 text-emerald-400 border border-emerald-500/35">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>Your First Move · 10 Seconds</span>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-amber-400/15 text-amber-300 border border-amber-400/40">
+              <Coins className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {rewardedThisSession
+                  ? `+${WELCOME_COINS} Welcome Coins Earned!`
+                  : 'Target Locked In!'}
+              </span>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
@@ -385,8 +393,9 @@ export function MiniOnboardingBoard({
               </h2>
 
               <p className="text-sm text-[var(--rc-text-secondary)] leading-relaxed">
-                Tap the glowing Knight, then tap the emerald target square to sculpt your first
-                Re:Chess move!
+                <strong className="text-[var(--rc-text-primary)]">Coach Clara:</strong> Tap or drag
+                the glowing Knight onto the emerald square — no chess theory required, just follow
+                the soft glow!
               </p>
 
               {nudge && (
@@ -412,7 +421,7 @@ export function MiniOnboardingBoard({
                   <Coins className="w-3.5 h-3.5 text-amber-400" />
                   {showCoinsAwarded
                     ? `Complete for +${WELCOME_COINS} Welcome Coins`
-                    : 'No chess experience needed'}
+                    : 'Zero chess experience needed'}
                 </span>
               </div>
             </>
@@ -424,8 +433,9 @@ export function MiniOnboardingBoard({
               </h2>
 
               <p className="text-sm text-[var(--rc-text-secondary)] leading-relaxed">
-                That&apos;s Re:Chess in a nutshell — match the glowing target pattern using real
-                chess moves, and you naturally learn iconic openings as you play.
+                <strong className="text-[var(--rc-text-primary)]">Coach Clara:</strong> Felt smooth,
+                right? Match the glowing pattern with real chess moves and you&apos;ll pick up
+                timeless openings naturally — at your own cozy pace.
               </p>
 
               <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 pt-1">

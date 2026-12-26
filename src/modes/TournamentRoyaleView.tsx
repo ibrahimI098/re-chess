@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js'
 import {
+  AlertTriangle,
   Award,
   CheckCircle2,
   Clock,
@@ -7,6 +8,8 @@ import {
   Flame,
   Play,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Trophy,
   Users,
 } from 'lucide-react'
@@ -26,6 +29,7 @@ import type {
   VfxId,
 } from '../types/game'
 import { clearConfetti, fireConfetti } from '../utils/celebration'
+import { haptics } from '../utils/haptics'
 
 interface TournamentRoyaleViewProps {
   profile: PlayerProfile
@@ -146,7 +150,7 @@ export function TournamentRoyaleView({
     [scheduleMode, totalRounds]
   )
 
-  // Start Round 1 at 4 plies (never trivial 2 plies) and scale smoothly up to 12 plies
+  // Start Round 1 at 4 moves and scale smoothly up to 12 moves
   const roundPlyCount = Math.min(12, 4 + (currentRound - 1) * 2)
   const roundDurationSec = Math.min(75, 45 + (currentRound - 1) * 8)
 
@@ -253,13 +257,15 @@ export function TournamentRoyaleView({
         setPhase('finished')
         if (userSurvived && currentRound === totalRounds) {
           soundEffects.playVictory()
-          fireConfetti({ particleCount: 80, spread: 80, y: 0.55 })
+          haptics.victory()
+          fireConfetti({ particleCount: 95, spread: 85, y: 0.55 })
           onTournamentWon(300, 60, 25)
         } else {
           soundEffects.playDefeat()
         }
       } else {
         soundEffects.playVictory()
+        haptics.lockIn(2)
         fireConfetti({ particleCount: 45, spread: 60, y: 0.6 })
         if (userResult.completed) {
           onAwardRoundCoins?.(50)
@@ -270,7 +276,7 @@ export function TournamentRoyaleView({
     [contenders, cutoffs, currentRound, roundAiSimRows, totalRounds, onTournamentWon, onAwardRoundCoins]
   )
 
-  // Live Round Countdown Timer (1s tick, countdown ticks on final 5s, auto-submit on 0)
+  // Live Round Countdown Timer (ticks every 500ms, countdown audio on final 5s, auto-submit on 0)
   useEffect(() => {
     if (phase !== 'playing') return
     roundStartMsRef.current = Date.now()
@@ -332,6 +338,62 @@ export function TournamentRoyaleView({
     setPhase('playing')
   }
 
+  // Live Cutoff Zone Standing Calculation (SAFE ZONE vs DANGER ZONE)
+  const advanceCount = cutoffs[currentRound - 1] ?? 1
+  const liveCutoffStatus = useMemo(() => {
+    const liveEntries: Array<{
+      isUser: boolean
+      completed: boolean
+      points: number
+      moves: number
+      elapsedMs: number
+    }> = roundAiSimRows.map((r) => {
+      const finishedNow = r.completed && r.elapsedMs <= roundElapsedMs
+      if (finishedNow) {
+        return {
+          isUser: false,
+          completed: true,
+          points: 1000,
+          moves: r.moves,
+          elapsedMs: r.elapsedMs,
+        }
+      }
+      const progressFrac = Math.min(0.92, roundElapsedMs / Math.max(1500, r.elapsedMs))
+      return {
+        isUser: false,
+        completed: false,
+        points: Math.round(r.proximityPoints * progressFrac),
+        moves: Math.max(1, Math.round(r.moves * progressFrac)),
+        elapsedMs: roundElapsedMs,
+      }
+    })
+
+    liveEntries.push({
+      isUser: true,
+      completed: false,
+      points: userCurrentEval.points,
+      moves: userCurrentEval.moves,
+      elapsedMs: roundElapsedMs,
+    })
+
+    liveEntries.sort((a, b) => {
+      if (a.completed !== b.completed) return a.completed ? -1 : 1
+      if (a.points !== b.points) return b.points - a.points
+      if (a.moves !== b.moves) return a.moves - b.moves
+      return a.elapsedMs - b.elapsedMs
+    })
+
+    const rankIdx = liveEntries.findIndex((e) => e.isUser)
+    const liveRank = rankIdx >= 0 ? rankIdx + 1 : liveEntries.length
+    const cutoffEntry = liveEntries[Math.min(advanceCount - 1, liveEntries.length - 1)]
+    const cutoffPoints = cutoffEntry?.points ?? 0
+    const isSafe = liveRank <= advanceCount
+    const isBubble = isSafe && advanceCount > 1 && liveRank >= advanceCount - 1
+    const pointsGap = Math.max(0, cutoffPoints - userCurrentEval.points)
+
+    return { liveRank, isSafe, isBubble, pointsGap }
+  }, [roundAiSimRows, roundElapsedMs, userCurrentEval.points, userCurrentEval.moves, advanceCount])
+
   if (phase === 'lobby') {
     return (
       <div className="space-y-4">
@@ -345,7 +407,7 @@ export function TournamentRoyaleView({
                 Elimination Royale Tournaments (Up to 32 Players)
               </h2>
               <p className="text-xs text-stone-400">
-                Create custom multi-round brackets! Beat the live countdown timer and outperform the field without hints until finalists clash for the crown.
+                Survive multi-round cutoffs under the clock with zero hints — stay inside the Safe Zone until the Grand Final podium!
               </p>
             </div>
           </div>
@@ -416,7 +478,7 @@ export function TournamentRoyaleView({
                 className="w-full min-h-[40px] px-2.5 py-2 rounded bg-[#302e2b] border border-[#4a4742] text-white font-bold"
               >
                 <option value="progressive">Progressive (Zone → Spotlight → Full)</option>
-                <option value="lit-cells">All Rounds: Lit Cells</option>
+                <option value="lit-cells">All Rounds: Zone Targets</option>
                 <option value="spotlight">All Rounds: Spotlight Pieces</option>
                 <option value="full-board">All Rounds: Full Blueprint</option>
               </select>
@@ -464,6 +526,48 @@ export function TournamentRoyaleView({
     const userWonCrown = phase === 'finished' && userAlive && currentRound === totalRounds
     const qualifiedList = roundStandings.filter((r) => r.qualified)
     const eliminatedList = roundStandings.filter((r) => !r.qualified)
+    const userPlacement = roundStandings.findIndex((r) => r.isUser) + 1
+
+    const podiumFirst = roundStandings[0] ?? null
+    const podiumSecond = roundStandings[1] ?? null
+    const podiumThird = roundStandings[2] ?? null
+
+    // Visual Olympic Podium order: 2nd (left), 1st (center), 3rd (right)
+    const podiumSlots = [
+      podiumSecond
+        ? {
+            rank: 2 as const,
+            medal: '🥈',
+            label: 'Silver · 2nd',
+            row: podiumSecond,
+            pedestalClass: 'sm:mt-6 border-slate-300/50 bg-gradient-to-b from-slate-400/15 to-[#21201d]',
+            stepHeight: 'h-10',
+            stepBg: 'bg-slate-400/25 border-t border-slate-300/40 text-slate-200',
+          }
+        : null,
+      podiumFirst
+        ? {
+            rank: 1 as const,
+            medal: '🥇',
+            label: currentRound === totalRounds ? 'Grand Champion · 1st' : 'Round Leader · 1st',
+            row: podiumFirst,
+            pedestalClass: 'border-amber-400/80 bg-gradient-to-b from-amber-500/20 to-[#21201d] shadow-[0_0_24px_rgba(251,191,36,0.18)]',
+            stepHeight: 'h-16',
+            stepBg: 'bg-amber-400/25 border-t border-amber-300/60 text-amber-200',
+          }
+        : null,
+      podiumThird
+        ? {
+            rank: 3 as const,
+            medal: '🥉',
+            label: 'Bronze · 3rd',
+            row: podiumThird,
+            pedestalClass: 'sm:mt-10 border-amber-700/60 bg-gradient-to-b from-amber-800/20 to-[#21201d]',
+            stepHeight: 'h-7',
+            stepBg: 'bg-amber-800/30 border-t border-amber-600/40 text-amber-300',
+          }
+        : null,
+    ].filter((slot): slot is NonNullable<typeof slot> => slot !== null)
 
     return (
       <div className="space-y-4">
@@ -492,7 +596,7 @@ export function TournamentRoyaleView({
                     ? 'ROYALE CHAMPION! You Outlasted All Contenders!'
                     : userAlive
                       ? `Round ${currentRound} Complete — QUALIFIED! (${qualifiedList.length} Remain)`
-                      : `Eliminated in Round ${currentRound} of ${totalRounds}`}
+                      : `Eliminated in Round ${currentRound} of ${totalRounds}${userPlacement > 0 ? ` · Finished #${userPlacement}` : ''}`}
                 </h2>
                 <p className="text-xs text-stone-300">
                   {userWonCrown
@@ -530,6 +634,71 @@ export function TournamentRoyaleView({
             </div>
           </div>
         </div>
+
+        {/* Celebratory 3-Step Grand Final Podium Ceremony */}
+        {phase === 'finished' && podiumSlots.length > 0 && (
+          <div
+            data-testid="royale-podium-ceremony"
+            className="rc-card p-4 sm:p-5 space-y-4 overflow-hidden"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2">
+                <Crown className="w-5 h-5 text-amber-400" />
+                <h3 className="text-sm sm:text-base font-extrabold text-white">
+                  {currentRound === totalRounds
+                    ? 'Grand Final Podium Ceremony'
+                    : `Round ${currentRound} Top Contenders Podium`}
+                </h3>
+              </div>
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200">
+                <Sparkles className="w-3 h-3" />
+                {userWonCrown
+                  ? 'Crown Claimed!'
+                  : userPlacement > 0
+                    ? `Your Finish: #${userPlacement} of ${roundStandings.length}`
+                    : `${lobbySize}-Player Bracket`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end pt-1">
+              {podiumSlots.map((slot) => (
+                <div
+                  key={`podium-${slot.rank}-${slot.row.id}`}
+                  className={`rounded-xl border overflow-hidden flex flex-col justify-between transition ${slot.pedestalClass} ${
+                    slot.row.isUser ? 'ring-2 ring-[#81b64c]' : ''
+                  }`}
+                >
+                  <div className="p-3.5 text-center space-y-1.5">
+                    <div className="text-3xl leading-none" aria-hidden="true">
+                      {slot.medal}
+                    </div>
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-stone-300">
+                      {slot.label}
+                    </div>
+                    <div className="flex items-center justify-center gap-1.5">
+                      <span className="text-sm font-extrabold text-white truncate max-w-[160px]">
+                        {slot.row.name}
+                      </span>
+                      {slot.row.isUser && (
+                        <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#81b64c] text-white shrink-0">
+                          YOU
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-mono text-stone-300 tabular-nums">
+                      {slot.row.proximityPoints} pts · {slot.row.moves}m · {(slot.row.elapsedMs / 1000).toFixed(1)}s
+                    </div>
+                  </div>
+                  <div
+                    className={`${slot.stepHeight} ${slot.stepBg} flex items-center justify-center font-mono font-black text-base`}
+                  >
+                    #{slot.rank}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Standings Breakdown (mobile-responsive stacked stats + 12-col desktop table) */}
         <div className="rc-card overflow-hidden">
@@ -595,7 +764,6 @@ export function TournamentRoyaleView({
 
   // Active Playing Round
   const aliveCount = contenders.filter((c) => c.alive).length
-  const advanceCount = cutoffs[currentRound - 1] ?? 1
   const remainingSec = Math.max(0, Math.ceil((roundDurationSec * 1000 - roundElapsedMs) / 1000))
   const contendersFinishedCount = roundAiSimRows.filter(
     (r) => r.completed && r.elapsedMs <= roundElapsedMs
@@ -623,7 +791,7 @@ export function TournamentRoyaleView({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span
                 data-testid="royale-round-timer"
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold border ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold border tabular-nums ${
                   timerUrgent
                     ? 'bg-rose-500/20 border-rose-400/60 text-rose-300 animate-pulse'
                     : 'bg-[#21201d] border-[#3d3b38] text-amber-300'
@@ -634,9 +802,34 @@ export function TournamentRoyaleView({
               </span>
               <span
                 data-testid="royale-contenders-finished"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] font-mono text-sky-300"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] font-mono text-sky-300 tabular-nums"
               >
                 Contenders Finished: {contendersFinishedCount} / {Math.max(1, aliveCount - 1)}
+              </span>
+
+              {/* Live SAFE ZONE / DANGER ZONE Cutoff Badge */}
+              <span
+                data-testid="royale-cutoff-zone"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-extrabold text-[11px] border tabular-nums ${
+                  !liveCutoffStatus.isSafe
+                    ? 'bg-rose-500/20 border-rose-400/70 text-rose-200 animate-pulse'
+                    : liveCutoffStatus.isBubble
+                      ? 'bg-amber-500/20 border-amber-400/65 text-amber-200'
+                      : 'bg-[#81b64c]/20 border-[#81b64c]/70 text-[#a3d160]'
+                }`}
+              >
+                {liveCutoffStatus.isSafe ? (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    SAFE ZONE{liveCutoffStatus.isBubble ? ' (Bubble)' : ''} · #{liveCutoffStatus.liveRank} / Top {advanceCount}
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    DANGER ZONE · #{liveCutoffStatus.liveRank} / Top {advanceCount}
+                    {liveCutoffStatus.pointsGap > 0 && ` (+${liveCutoffStatus.pointsGap} pts to qualify)`}
+                  </>
+                )}
               </span>
             </div>
           </div>
@@ -645,6 +838,7 @@ export function TournamentRoyaleView({
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
+            data-testid="royale-lock-in-btn"
             onClick={() => {
               soundEffects.playUiClick()
               const actualElapsedMs = Math.max(500, Date.now() - roundStartMsRef.current)
@@ -657,7 +851,7 @@ export function TournamentRoyaleView({
             }}
             className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg bg-[#21201d] hover:bg-[#3d3b38] border border-[#4a4742] text-xs font-bold text-amber-200 cursor-pointer"
           >
-            <Award className="w-3.5 h-3.5" /> Submit Current Points
+            <Award className="w-3.5 h-3.5" /> Lock In Score Early
           </button>
           <button
             type="button"

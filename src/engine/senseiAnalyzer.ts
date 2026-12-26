@@ -288,8 +288,8 @@ export function analyzePositionForSensei(
     diagnostics.push({
       id: 'sensei-check',
       severity: 'danger',
-      title: `${sideName}'s King Is Under Direct Attack`,
-      message: `Your ${sideName} King is in Check! Look closely at the attacking path — decide whether blocking, capturing, or stepping the King away fits your blueprint best.`,
+      title: `${sideName}'s King Needs Immediate Shelter`,
+      message: `Pause and breathe — your ${sideName} King is in Check. Look along the attacking line and decide whether stepping aside, blocking, or capturing best serves your formation.`,
     })
   }
 
@@ -322,18 +322,18 @@ export function analyzePositionForSensei(
     diagnostics.push({
       id: 'danger-Queen',
       severity: 'danger',
-      title: `${sideName}'s Queen Is Endangered`,
+      title: `${sideName}'s Queen Is Exposed`,
       message:
-        'Careful — your Queen is exposed to enemy capture without safe trade value. Evaluate her safety before advancing other pieces.',
+        'A gentle warning: your Queen is standing in harm’s way without a fair trade behind her. Give her a calmer square before pushing onward.',
     })
   }
   if (endangeredByType.has('r')) {
     diagnostics.push({
       id: 'danger-Rook',
       severity: 'danger',
-      title: `${sideName}'s Rook Is Endangered`,
+      title: `${sideName}'s Rook Needs Backup`,
       message:
-        'Careful — one of your Rooks is exposed to enemy capture without sufficient protection. Reinforce or reposition it safely.',
+        'One of your Rooks is feeling enemy pressure without enough friends watching over it. Reinforce its post or guide it to quieter ground.',
     })
   }
   if (endangeredByType.has('n')) {
@@ -342,25 +342,25 @@ export function analyzePositionForSensei(
       severity: 'danger',
       title: 'Knight (Horse) In Danger',
       message:
-        'Your Knight (Horse) is about to be taken over or lacks solid defenders! Plan carefully before leaving it exposed.',
+        'Notice your Knight (Horse) standing out on a limb without sturdy backup. See whether a friendly defender or a calmer outpost keeps it safe.',
     })
   }
   if (endangeredByType.has('b')) {
     diagnostics.push({
       id: 'danger-bishop',
       severity: 'danger',
-      title: 'Bishops Under Threat',
+      title: 'Bishop Under Pressure',
       message:
-        'One of your Bishops is in danger along an active enemy line without sufficient backup.',
+        'One of your Bishops sits along a live enemy line without steady protection. Check who can watch its diagonal.',
     })
   }
   if (endangeredByType.has('p')) {
     diagnostics.push({
       id: 'danger-pawn',
       severity: 'danger',
-      title: 'Unprotected Pawn Structure',
+      title: 'Unguarded Pawn Ahead',
       message:
-        'One or more of your Pawns are in danger! Remember pawns cannot step backward once pushed.',
+        'A forward Pawn is standing alone right now — remember pawns can only march forward, so check if a neighbor can steady it.',
     })
   }
 
@@ -385,7 +385,7 @@ export function analyzePositionForSensei(
       id: 'flaw-pinned-piece',
       severity: 'flaw',
       title: `Pinned ${pinnedNames[0]} Shielding Your King`,
-      message: `One of your ${pinnedNames.join(' / ')} pieces is pinned directly in front of your King along an enemy line and cannot freely leave its post. Look for ways to break the alignment or add extra support.`,
+      message: `Your ${pinnedNames.join(' / ')} is pinned along a ray in front of your King and cannot freely step away. Look for a calm way to break the alignment or lend it support.`,
     })
   }
 
@@ -396,8 +396,8 @@ export function analyzePositionForSensei(
     diagnostics.push({
       id: 'flaw-trapped-piece',
       severity: 'flaw',
-      title: `Trapped ${trappedNames[0]} With No Safe Escape`,
-      message: `Your ${trappedNames.join(' / ')} is hemmed in with no safe retreat right now. Create breathing room or clear an escape path before it gets captured.`,
+      title: `Trapped ${trappedNames[0]} Short on Breathing Room`,
+      message: `Your ${trappedNames.join(' / ')} is hemmed in with no safe escape square right now. Clear a quiet retreat lane before the net closes.`,
     })
   }
 
@@ -456,8 +456,8 @@ export function analyzePositionForSensei(
       severity: 'flaw',
       title: 'King Shield Weakened',
       message: kingExposedInOpen
-        ? 'Your King has stepped out into open territory without pawn cover, creating serious tactical vulnerability.'
-        : 'Your pawns are in a risky position around the King, opening dangerous diagonals and leaving your King vulnerable.',
+        ? 'Your King has wandered into open ground without pawn shelter. Guide him back toward safer cover.'
+        : 'Open drafts have appeared around your King’s pawn shelter — watch the diagonals leading toward home.',
     })
   }
 
@@ -482,17 +482,17 @@ export function analyzePositionForSensei(
     diagnostics.push({
       id: 'flaw-development',
       severity: 'flaw',
-      title: 'Strategy Flaw: Delayed Piece Development',
+      title: 'Quiet Pieces Waiting at Home',
       message:
-        'Please be aware that your strategy has a flaw — moving the same area repeatedly while several Knights and Bishops stay sleeping on the back rank slows down your blueprint.',
+        'Notice how several Knights and Bishops are still resting on the back rank. Inviting new pieces into the flow keeps your whole formation alive.',
     })
   } else if (queenLeftEarly) {
     diagnostics.push({
       id: 'flaw-early-queen',
       severity: 'flaw',
-      title: 'Early Queen Exposure',
+      title: 'Early Queen Adventure',
       message:
-        'Your Queen ventured out while most Knights and Bishops are still undeveloped — bringing out minor pieces first builds a much sturdier foundation.',
+        'Your Queen stepped out ahead of her companions — inviting Knights and Bishops into play first gives her a far steadier stage.',
     })
   }
 
@@ -524,9 +524,9 @@ export function analyzePositionForSensei(
     diagnostics.push({
       id: 'advice-center',
       severity: 'advice',
-      title: 'Central Presence Still Needed',
+      title: 'Room to Claim the Center',
       message:
-        'Notice how the target formation stakes out strong central territory. Think about bringing central Pawns and minor pieces closer to the middle of the board.',
+        'Look at how the target formation gathers gently around the middle of the board. Think about inviting a central Pawn or minor piece inward.',
     })
   }
 
@@ -554,8 +554,8 @@ export function analyzePositionForSensei(
     diagnostics.push({
       id: 'advice-castle',
       severity: 'advice',
-      title: 'King Shelter Opportunity',
-      message: `Look at the target structure — clearing the path between your ${flank} pieces allows your King and Rook to tuck safely into a castled fortress.`,
+      title: 'Peaceful King Shelter Awaits',
+      message: `Clearing the path on your ${flank} lets your King and Rook tuck neatly into a castled sanctuary in one calm turn.`,
     })
   }
 
@@ -563,13 +563,150 @@ export function analyzePositionForSensei(
     diagnostics.push({
       id: 'praise-solid',
       severity: 'praise',
-      title: 'Clean, Balanced Formation',
+      title: 'Calm, Balanced Formation',
       message:
         sanHistory.length === 0
-          ? 'Fresh board! Observe which Pawns open lines for Bishops and where the Knights jump to reach the target blueprint.'
-          : `Good discipline! No ${PIECE_FRIENDLY.n}s, Bishops, or Pawns are hanging right now. Keep scanning two steps ahead to match the remaining blueprint pieces.`,
+          ? 'A quiet starting board. Notice which Pawns open friendly lanes for Bishops and where the Knights want to settle.'
+          : `Lovely composure — every ${PIECE_FRIENDLY.n}, Bishop, and Pawn is safely watched. Keep scanning one peaceful step ahead.`,
     })
   }
 
   return diagnostics
 }
+
+export interface PositionHarmony {
+  score: number
+  label: string
+  summary: string
+}
+
+/**
+ * Computes a 0–100 Position Harmony / Serenity meter for Master Kenji's coaching view,
+ * rewarding safe pieces, sheltered Kings, active development, and central balance
+ * without ever revealing move coordinates.
+ */
+export function computePositionHarmony(
+  chess: Chess,
+  color: Color = chess.turn()
+): PositionHarmony {
+  const opp: Color = color === 'w' ? 'b' : 'w'
+  const board = chess.board()
+  let score = 76
+
+  // 1. Check pressure
+  if (chess.turn() === color && chess.inCheck()) {
+    score -= 22
+  }
+
+  // 2. Hanging / endangered piece penalties
+  const dangerPenalty: Record<PieceSymbol, number> = {
+    p: 7,
+    n: 13,
+    b: 13,
+    r: 18,
+    q: 24,
+    k: 0,
+  }
+  let endangeredCount = 0
+  let kingSq: Square = color === 'w' ? 'e1' : 'e8'
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const cell = board[r][c]
+      if (!cell || cell.color !== color) continue
+      const sq = `${FILES[c]}${8 - r}` as Square
+      if (cell.type === 'k') {
+        kingSq = sq
+        continue
+      }
+      const attackers = countAttackersOnSquare(chess, sq, opp)
+      if (attackers.length === 0) continue
+      const defenders = countAttackersOnSquare(chess, sq, color)
+      const cheapest = Math.min(...attackers.map((a) => PIECE_VALUES[a.type]))
+      if (
+        defenders.length === 0 ||
+        cheapest < PIECE_VALUES[cell.type] ||
+        attackers.length > defenders.length
+      ) {
+        score -= dangerPenalty[cell.type]
+        endangeredCount++
+      }
+    }
+  }
+
+  // 3. Pin penalty
+  const pinnedCount = findPinnedPieceTypes(chess, kingSq, color).size
+  score -= pinnedCount * 9
+
+  // 4. King safety vs shelter bonus
+  const kingRank = Number(kingSq[1])
+  const kingFile = FILES.indexOf(kingSq[0] as (typeof FILES)[number])
+  const kingExposed =
+    (color === 'w' && kingRank >= 3) || (color === 'b' && kingRank <= 6)
+  const fPawnMissing =
+    color === 'w' ? chess.get('f2')?.type !== 'p' : chess.get('f7')?.type !== 'p'
+  const castled =
+    ((color === 'w' && kingRank === 1) || (color === 'b' && kingRank === 8)) &&
+    (kingFile >= 6 || kingFile <= 2)
+
+  if (kingExposed) {
+    score -= 20
+  } else if (castled) {
+    score += 10
+  } else if (fPawnMissing && (kingSq === 'e1' || kingSq === 'e8')) {
+    score -= 12
+  }
+
+  // 5. Minor piece development bonus
+  const homeSquares: Square[] =
+    color === 'w' ? ['b1', 'c1', 'f1', 'g1'] : ['b8', 'c8', 'f8', 'g8']
+  let developedMinors = 0
+  for (const sq of homeSquares) {
+    const p = chess.get(sq)
+    if (!(p && p.color === color && (p.type === 'n' || p.type === 'b'))) {
+      developedMinors++
+    }
+  }
+  score += Math.min(12, developedMinors * 3)
+
+  // 6. Central influence bonus
+  const coreCenter: Square[] = ['d4', 'e4', 'd5', 'e5']
+  let centerInfluence = 0
+  for (const sq of coreCenter) {
+    if (countAttackersOnSquare(chess, sq, color).length > 0) centerInfluence++
+  }
+  score += Math.min(8, centerInfluence * 2)
+
+  const clamped = Math.max(8, Math.min(100, Math.round(score)))
+
+  if (clamped >= 88) {
+    return {
+      score: clamped,
+      label: 'Radiant Harmony',
+      summary: 'Every piece supports its neighbor — a truly poised, serene position.',
+    }
+  }
+  if (clamped >= 70) {
+    return {
+      score: clamped,
+      label: 'Calm Balance',
+      summary: 'Steady footing across the board. Invite sleeping pieces gently toward the center.',
+    }
+  }
+  if (clamped >= 48) {
+    return {
+      score: clamped,
+      label: 'Gentle Tension',
+      summary:
+        endangeredCount > 0
+          ? 'A piece or two feels exposed — check who can lend calm protection.'
+          : 'A few drafts have opened around your position; steady your structure first.',
+    }
+  }
+  return {
+    score: clamped,
+    label: 'Needs Shelter',
+    summary: 'Heavy pressure right now — pause, safeguard your King and loose pieces first.',
+  }
+}
+

@@ -1,5 +1,5 @@
-import { Award, Calendar, RefreshCw, Trophy, Users } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { Award, Calendar, Crown, RefreshCw, Sparkles, Trophy, Users } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import {
   getDailyStandings,
@@ -7,7 +7,7 @@ import {
   getMentorKarmaStandings,
 } from '../services/cloudSyncService'
 import { getMentorRankTitle } from '../services/eloSyncService'
-import type { LeaderboardEntry, PlayerProfile } from '../types/game'
+import type { EloSource, LeaderboardEntry, PlayerProfile } from '../types/game'
 
 interface LeaderboardsViewProps {
   profile: PlayerProfile
@@ -23,6 +23,19 @@ function getTodayKeyPrefix(): string {
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
+}
+
+function formatSourcePill(source: EloSource): string {
+  switch (source) {
+    case 'chess.com':
+      return 'Chess.com'
+    case 'lichess':
+      return 'Lichess'
+    case 'placement-test':
+      return 'Calibrated'
+    default:
+      return 'Studio'
+  }
 }
 
 export function LeaderboardsView({
@@ -64,6 +77,90 @@ export function LeaderboardsView({
     void refresh()
   }, [refresh])
 
+  const nextRivalNudge = useMemo(() => {
+    const userIdx = entries.findIndex((e) => e.isCurrentUser)
+    if (userIdx === -1) return null
+    if (userIdx === 0) {
+      return {
+        isLeader: true,
+        text: `You're holding #1 in the ${
+          subTab === 'daily'
+            ? "Today's Daily Standings"
+            : subTab === 'karma'
+              ? 'Mentor Karma Hall'
+              : 'Studio League'
+        }! Defend the crown!`,
+      }
+    }
+    const userRow = entries[userIdx]
+    const rival = entries[userIdx - 1]
+    if (subTab === 'elo') {
+      const gap = Math.max(0, rival.elo - userRow.elo)
+      return {
+        isLeader: false,
+        text:
+          gap > 0
+            ? `Only ${gap} Elo behind ${rival.displayName} (#${userIdx}) — one clean win closes the gap!`
+            : `Neck and neck with ${rival.displayName} (#${userIdx}) — one more win jumps you ahead!`,
+      }
+    }
+    if (subTab === 'karma') {
+      const gap = Math.max(0, rival.mentorKarma - userRow.mentorKarma)
+      return {
+        isLeader: false,
+        text:
+          gap > 0
+            ? `Only ${gap} Karma behind ${rival.displayName} (#${userIdx}) — a Co-op or Academy solve puts you ahead!`
+            : `Tied on Karma with ${rival.displayName} (#${userIdx}) — one more helpful round takes #${userIdx}!`,
+      }
+    }
+    return {
+      isLeader: false,
+      text: `Right behind ${rival.displayName} (#${userIdx}) — shave a move or a second on today's Daily to pass them!`,
+    }
+  }, [entries, subTab])
+
+  const podiumSlots = useMemo(() => {
+    if (entries.length < 3) return null
+    return [
+      {
+        rank: 2 as const,
+        medal: '🥈',
+        entry: entries[1],
+        orderClass: 'order-2 sm:order-1',
+        cardClass: 'border-stone-400/45 bg-[#262421]',
+        liftClass: 'sm:mt-3',
+      },
+      {
+        rank: 1 as const,
+        medal: '🥇',
+        entry: entries[0],
+        orderClass: 'order-1 sm:order-2',
+        cardClass:
+          'border-amber-400/70 bg-gradient-to-b from-amber-500/15 via-[#2c2821] to-[#21201d] shadow-lg',
+        liftClass: '',
+      },
+      {
+        rank: 3 as const,
+        medal: '🥉',
+        entry: entries[2],
+        orderClass: 'order-3',
+        cardClass: 'border-amber-700/50 bg-[#262421]',
+        liftClass: 'sm:mt-5',
+      },
+    ]
+  }, [entries])
+
+  const renderPodiumMetric = (row: LeaderboardEntry) => {
+    if (subTab === 'daily') {
+      return `${row.moves ?? dailyPar}m · ${((row.elapsedMs ?? 10000) / 1000).toFixed(1)}s`
+    }
+    if (subTab === 'karma') {
+      return `${row.mentorKarma} Karma`
+    }
+    return `${row.elo} Elo`
+  }
+
   return (
     <div className="space-y-4">
       <div className="rc-card p-4 flex flex-wrap items-center justify-between gap-3">
@@ -75,11 +172,11 @@ export function LeaderboardsView({
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-extrabold text-white">Global Leaderboards</h2>
               <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#21201d] border border-[#3d3b38] text-[#a3d160]">
-                {source === 'firebase' ? 'Live Firestore Sync' : 'Local Cloud Sandbox'}
+                {source === 'firebase' ? 'Live Cloud League' : 'Studio League'}
               </span>
             </div>
             <p className="text-xs text-stone-400">
-              Compete by Competitive Elo, Daily Blueprint efficiency, and Mentor Karma!
+              Climb the Studio League by Competitive Elo, Daily Blueprint pace, and Mentor Karma.
             </p>
           </div>
         </div>
@@ -200,6 +297,71 @@ export function LeaderboardsView({
         )}
       </div>
 
+      {/* Warm "Next Rival to Pass" Motivation Banner */}
+      {nextRivalNudge && (
+        <div
+          data-testid="next-rival-banner"
+          className={`rounded-xl px-3.5 py-2.5 border flex items-center gap-2.5 text-xs ${
+            nextRivalNudge.isLeader
+              ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
+              : 'bg-[#81b64c]/12 border-[#81b64c]/40 text-stone-100'
+          }`}
+        >
+          {nextRivalNudge.isLeader ? (
+            <Crown className="w-4 h-4 text-amber-300 shrink-0" />
+          ) : (
+            <Sparkles className="w-4 h-4 text-[#a3d160] shrink-0" />
+          )}
+          <span className="font-semibold leading-snug">{nextRivalNudge.text}</span>
+        </div>
+      )}
+
+      {/* Top-3 Medal Podium */}
+      {podiumSlots && (
+        <div
+          data-testid="leaderboard-podium"
+          className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end"
+        >
+          {podiumSlots.map(({ rank, medal, entry, orderClass, cardClass, liftClass }) => (
+            <div
+              key={`podium-${rank}-${entry.uid}`}
+              className={`rounded-xl border p-3.5 transition ${orderClass} ${cardClass} ${liftClass}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-white">
+                  <span className="text-base leading-none" aria-hidden="true">
+                    {medal}
+                  </span>
+                  <span>#{rank}</span>
+                </span>
+                {entry.isCurrentUser ? (
+                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#81b64c] text-white">
+                    YOU
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] text-stone-300">
+                    {subTab === 'karma'
+                      ? getMentorRankTitle(entry.mentorKarma)
+                      : formatSourcePill(entry.eloSource)}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 text-sm font-extrabold text-white truncate">
+                {entry.displayName}
+              </div>
+              <div className="mt-0.5 flex items-center justify-between gap-2 text-xs font-mono">
+                <span className={rank === 1 ? 'font-black text-amber-300' : 'font-bold text-[#a3d160]'}>
+                  {renderPodiumMetric(entry)}
+                </span>
+                <span className="text-[10px] text-stone-400">
+                  {subTab === 'karma' ? `${entry.elo} Elo` : `${entry.mentorKarma} karma`}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Standings Table (responsive stacked mobile cards + 12-col desktop table) */}
       <div className="rc-card overflow-hidden">
         <div className="flex items-center justify-between sm:grid sm:grid-cols-12 px-3 sm:px-4 py-2.5 bg-[#21201d] border-b border-[#3d3b38] text-[11px] font-bold uppercase tracking-wider text-stone-400">
@@ -227,6 +389,7 @@ export function LeaderboardsView({
         <div className="divide-y divide-[#3d3b38] text-xs" data-testid="leaderboard-rows">
           {entries.map((row, idx) => {
             const rankTitle = getMentorRankTitle(row.mentorKarma)
+            const sourceLabel = formatSourcePill(row.eloSource)
             return (
               <div
                 key={`${row.uid}-${idx}`}
@@ -253,8 +416,8 @@ export function LeaderboardsView({
                   <div className="flex flex-wrap items-center gap-1.5 mt-1 sm:hidden text-[10px]">
                     {subTab === 'elo' && (
                       <>
-                        <span className="px-1.5 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] text-stone-400 uppercase font-mono">
-                          {row.eloSource}
+                        <span className="px-1.5 py-0.5 rounded bg-[#21201d] border border-[#3d3b38] text-stone-400 font-semibold">
+                          {sourceLabel}
                         </span>
                         <span className="text-emerald-300 font-mono">
                           {row.mentorKarma} karma
@@ -288,16 +451,16 @@ export function LeaderboardsView({
                       </span>
                       <span className="hidden sm:inline-flex items-center gap-1.5">
                         <strong className="text-white">{row.elo}</strong>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#21201d] text-stone-400 uppercase">
-                          {row.eloSource}
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#21201d] text-stone-400 font-sans font-semibold">
+                          {sourceLabel}
                         </span>
                       </span>
                     </>
                   ) : (
                     <span className="inline-flex items-center gap-1.5">
                       <strong className="text-white">{row.elo}</strong>
-                      <span className="hidden sm:inline text-[10px] px-1.5 py-0.5 rounded bg-[#21201d] text-stone-400 uppercase">
-                        {row.eloSource}
+                      <span className="hidden sm:inline text-[10px] px-1.5 py-0.5 rounded bg-[#21201d] text-stone-400 font-sans font-semibold">
+                        {sourceLabel}
                       </span>
                     </span>
                   )}
@@ -317,3 +480,4 @@ export function LeaderboardsView({
     </div>
   )
 }
+

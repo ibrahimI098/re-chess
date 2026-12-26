@@ -1,6 +1,7 @@
 import { Chess, type Color, type Move, type PieceSymbol, type Square } from 'chess.js'
 import { useEffect, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
+import { haptics } from '../utils/haptics'
 
 interface UseBoardInteractionParams {
   chess: Chess
@@ -15,6 +16,8 @@ export interface BoardInteractionState {
   legalTargets: Map<Square, Move>
   pendingPromotion: { from: Square; to: Square } | null
   handleSquareClick: (sq: Square) => void
+  selectSquareDirect: (sq: Square) => boolean
+  commitMoveDirect: (from: Square, to: Square) => boolean
   finishPromotion: (promo: PieceSymbol) => void
   cancelPromotion: () => void
   clearSelection: () => void
@@ -56,7 +59,31 @@ export function useBoardInteraction({
     setPendingPromotion(null)
   }, [fen])
 
-  const selectSquare = (sq: Square, pieceType: PieceSymbol) => {
+  // Escape key cleanly deselects active square or cancels pending promotion
+  useEffect(() => {
+    if (!selectedSquare && !pendingPromotion) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (pendingPromotion) {
+        setPendingPromotion(null)
+        setSelectedSquare(null)
+        setLegalTargets(new Map())
+        onSelectPiece?.(null, null)
+        soundEffects.playUiClick()
+      } else if (selectedSquare) {
+        setSelectedSquare(null)
+        setLegalTargets(new Map())
+        onSelectPiece?.(null, null)
+        soundEffects.playUiClick()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [selectedSquare, pendingPromotion, onSelectPiece])
+
+  const selectSquare = (sq: Square, pieceType: PieceSymbol): boolean => {
     const verboseMoves = chess.moves({ square: sq, verbose: true })
     const map = new Map<Square, Move>()
     for (const m of verboseMoves) {
@@ -67,14 +94,41 @@ export function useBoardInteraction({
     onSelectPiece?.(pieceType, sq)
     if (verboseMoves.length === 0) {
       soundEffects.playBlocked()
+      haptics.blocked()
       onNudge?.(
         inCheck
           ? 'Your King is in Check! Pick a move that shields or moves your King out of danger.'
           : 'This piece has no open legal squares right now. Try selecting another piece of this turn!'
       )
+      return false
     } else {
       soundEffects.playSelect()
+      haptics.pickup()
+      return true
     }
+  }
+
+  const selectSquareDirect = (sq: Square): boolean => {
+    if (!interactive || pendingPromotion) return false
+    const pieceOnSq = chess.get(sq)
+    if (!pieceOnSq || pieceOnSq.color !== turn) return false
+    return selectSquare(sq, pieceOnSq.type)
+  }
+
+  const commitMoveDirect = (from: Square, to: Square): boolean => {
+    if (!interactive || pendingPromotion || from === to) return false
+    const pieceOnFrom = chess.get(from)
+    if (!pieceOnFrom || pieceOnFrom.color !== turn) return false
+    const verboseMoves = chess.moves({ square: from, verbose: true })
+    const moveObj = verboseMoves.find((m) => m.to === to)
+    if (!moveObj) return false
+    if (moveObj.promotion) {
+      setPendingPromotion({ from, to })
+      return true
+    }
+    clearSelection()
+    onAttemptMove?.(from, to)
+    return true
   }
 
   const handleSquareClick = (sq: Square) => {
@@ -106,8 +160,9 @@ export function useBoardInteraction({
     if (pieceOnSq && pieceOnSq.color !== turn) {
       clearSelection()
       soundEffects.playBlocked()
+      haptics.blocked()
       onNudge?.(
-        `It is ${turn === 'w' ? 'White' : 'Black'}'s turn — click a ${turn === 'w' ? 'light (White)' : 'dark (Black)'} piece to move.`
+        `It is ${turn === 'w' ? 'White' : 'Black'}'s turn — tap or drag a ${turn === 'w' ? 'light (White)' : 'dark (Black)'} piece to move.`
       )
       return
     }
@@ -137,6 +192,8 @@ export function useBoardInteraction({
     legalTargets,
     pendingPromotion,
     handleSquareClick,
+    selectSquareDirect,
+    commitMoveDirect,
     finishPromotion,
     cancelPromotion,
     clearSelection,

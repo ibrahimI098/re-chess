@@ -1,7 +1,9 @@
 import { Chess } from 'chess.js'
-import { CheckCircle2, GraduationCap } from 'lucide-react'
+import { Award, CheckCircle2, GraduationCap, Sparkles } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { CharacterPortrait } from '../components/CharacterPortrait'
 import { DualBoardArena } from '../components/DualBoardArena'
+import { getCharacter, pickCharacterLine } from '../data/characters'
 import type {
   BlueprintPuzzle,
   BoardThemeId,
@@ -182,7 +184,7 @@ export function buildAcademyPuzzle(lesson: AcademyLessonSpec): BlueprintPuzzle {
   return {
     id: lesson.id,
     title: `Lesson ${lesson.number}: ${lesson.title}`,
-    subtitle: `${lesson.concept} — Guided interactive practice`,
+    subtitle: `${lesson.concept} — Guided interactive practice with Coach Clara`,
     seed: lesson.id,
     targetFen: c.fen(),
     targetMode: lesson.targetMode,
@@ -207,6 +209,9 @@ interface AcademyViewProps {
   onLessonSolved: (lessonId: string, reward: number) => void
   onOpenStory?: () => void
   playerDisplayName?: string
+  architectTitle?: string
+  onRecordPersonalBest?: (key: string, moves: number, elapsedMs: number) => boolean
+  onFlowStreak?: (streak: number) => void
 }
 
 export function AcademyView({
@@ -221,6 +226,9 @@ export function AcademyView({
   onLessonSolved,
   onOpenStory,
   playerDisplayName,
+  architectTitle,
+  onRecordPersonalBest,
+  onFlowStreak,
 }: AcademyViewProps) {
   const [activeIdx, setActiveIdx] = useState<number>(() => {
     const firstUnsolved = ACADEMY_LESSONS.findIndex(
@@ -228,14 +236,32 @@ export function AcademyView({
     )
     return firstUnsolved === -1 ? 0 : firstUnsolved
   })
+  const [justSolvedId, setJustSolvedId] = useState<string | null>(null)
+  const [newPbKey, setNewPbKey] = useState<string | null>(null)
+
+  const coachClara = getCharacter('coach-clara')
   const activeLesson = ACADEMY_LESSONS[activeIdx]
   const puzzle = useMemo(() => buildAcademyPuzzle(activeLesson), [activeLesson])
   const alreadyCompleted = completedAcademyIds.includes(activeLesson.id)
+  const solvedNow = justSolvedId === activeLesson.id
   const graduatedAll = completedAcademyIds.length >= ACADEMY_LESSONS.length
+
+  const claraExpression =
+    solvedNow || graduatedAll
+      ? 'cheering'
+      : alreadyCompleted || completedAcademyIds.length >= 4
+        ? 'impressed'
+        : 'neutral'
+
+  const claraLine = solvedNow
+    ? pickCharacterLine(coachClara, 'onVictory', activeLesson.id)
+    : alreadyCompleted
+      ? pickCharacterLine(coachClara, 'onFlowStreak', `${activeLesson.id}-done`)
+      : pickCharacterLine(coachClara, 'onEncouragement', activeLesson.id)
 
   return (
     <div className="space-y-2.5">
-      <div className="rc-card px-3.5 py-2.5 space-y-2">
+      <div className="rc-card px-3.5 py-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <GraduationCap className="w-4 h-4 text-[#a3d160]" />
@@ -246,8 +272,36 @@ export function AcademyView({
               +15 Mentor Karma per lesson
             </span>
           </div>
-          <div className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[#21201d] border border-[#3d3b38] text-[#a3d160]">
+          <div className="text-xs font-mono tabular-nums font-bold px-2.5 py-1 rounded-lg bg-[#21201d] border border-[#3d3b38] text-[#a3d160]">
             Completed: {completedAcademyIds.length} / {ACADEMY_LESSONS.length}
+          </div>
+        </div>
+
+        {/* Warm Coach Clara Teacher Strip */}
+        <div
+          data-testid="academy-coach-clara"
+          className="rounded-xl px-3 py-2.5 bg-[#21201d] border border-[#3d3b38] flex items-center gap-3"
+        >
+          <CharacterPortrait
+            characterId="coach-clara"
+            expression={claraExpression}
+            size="md"
+          />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-extrabold text-white">
+                {coachClara.name}
+              </span>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#81b64c]/15 text-[#a3d160] border border-[#81b64c]/35">
+                {coachClara.title}
+              </span>
+              <span className="text-[11px] text-stone-400">
+                Lesson #{activeLesson.number}: {activeLesson.title}
+              </span>
+            </div>
+            <p className="text-xs text-stone-200 leading-snug italic">
+              “{claraLine}”
+            </p>
           </div>
         </div>
 
@@ -260,7 +314,10 @@ export function AcademyView({
                 key={lesson.id}
                 type="button"
                 title={lesson.title}
-                onClick={() => setActiveIdx(idx)}
+                onClick={() => {
+                  setJustSolvedId(null)
+                  setActiveIdx(idx)
+                }}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] rounded-lg border text-xs font-semibold transition cursor-pointer ${
                   selected
                     ? 'bg-[#81b64c]/20 border-[#81b64c] text-white'
@@ -277,16 +334,39 @@ export function AcademyView({
         </div>
       </div>
 
+      {/* Academy Diploma Stamp Celebration (8/8 Complete) */}
       {graduatedAll && (
-        <div className="rc-card px-4 py-3 border-[#81b64c] flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs text-stone-200">
-            <strong className="text-white">Academy Graduate!</strong> You mastered all 8 foundational lessons (+120 Mentor Karma earned). Ready for the 240-stage Story Campaign?
+        <div
+          data-testid="academy-diploma-stamp"
+          className="rc-card px-4 py-3.5 border-[#81b64c]/70 bg-gradient-to-r from-emerald-950/35 via-[#2a2925] to-amber-950/25 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <CharacterPortrait
+              characterId="coach-clara"
+              expression="cheering"
+              size="md"
+            />
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 text-xs font-extrabold text-white">
+                  <Award className="w-4 h-4 text-amber-300 shrink-0" />
+                  Academy Diploma Stamped!
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/50 text-amber-200 -rotate-2">
+                  <Sparkles className="w-2.5 h-2.5" />
+                  8/8 Certified
+                </span>
+              </div>
+              <p className="text-xs text-stone-200 leading-snug">
+                <strong className="text-white">Academy Graduate!</strong> You mastered all 8 foundational lessons (+120 Mentor Karma earned). Coach Clara says you&apos;re ready for the 240-stage Story Campaign!
+              </p>
+            </div>
           </div>
           {onOpenStory && (
             <button
               type="button"
               onClick={onOpenStory}
-              className="chess-btn-primary px-3.5 py-2 min-h-[38px] rounded-lg text-xs cursor-pointer"
+              className="chess-btn-primary px-3.5 py-2 min-h-[38px] rounded-lg text-xs cursor-pointer shrink-0"
             >
               Enter Story Campaign →
             </button>
@@ -306,11 +386,27 @@ export function AcademyView({
         coinReward={alreadyCompleted ? 0 : activeLesson.reward}
         modeLabel="Guided Academy"
         playerDisplayName={playerDisplayName}
+        architectTitle={architectTitle}
+        isNewPersonalBest={newPbKey === activeLesson.id}
+        onFlowStreak={onFlowStreak}
         extraSolveBadge={alreadyCompleted ? 'Lesson Mastered ✓' : '+15 Mentor Karma!'}
         initialCoachingBanner={activeLesson.coachIntro}
-        onSolved={() => onLessonSolved(activeLesson.id, activeLesson.reward)}
+        onSolved={(stats) => {
+          setJustSolvedId(activeLesson.id)
+          const isPb =
+            onRecordPersonalBest?.(
+              `academy-${activeLesson.id}`,
+              stats.moves,
+              stats.elapsedMs
+            ) ?? false
+          setNewPbKey(isPb ? activeLesson.id : null)
+          onLessonSolved(activeLesson.id, activeLesson.reward)
+        }}
         showPlayNextButton={activeIdx < ACADEMY_LESSONS.length - 1}
-        onPlayNext={() => setActiveIdx((i) => Math.min(ACADEMY_LESSONS.length - 1, i + 1))}
+        onPlayNext={() => {
+          setJustSolvedId(null)
+          setActiveIdx((i) => Math.min(ACADEMY_LESSONS.length - 1, i + 1))
+        }}
         playNextLabel="Next Lesson"
       />
     </div>

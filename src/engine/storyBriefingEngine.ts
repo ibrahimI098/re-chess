@@ -191,7 +191,7 @@ function describeMoveReason(
   }
   if (m.captured) {
     const victim = PIECE_LABELS[m.captured]
-    return `Eat ${enemy}'s ${victim} on ${m.to} (${m.san}) to break their formation and open key lines!`
+    return `Capture ${enemy}'s ${victim} on ${m.to} (${m.san}) to break their structure and open key lines!`
   }
   if (hopSoFar >= 3) {
     return `Step ${hopSoFar} of your ${pieceName}'s multi-move maneuver: reposition to ${m.to} to seize a decisive square.`
@@ -760,15 +760,15 @@ export function evaluateStoryOutcome(params: {
     return chess.turn() === playerColor
       ? {
           status: 'failed',
-          headline: 'Checkmated by the Rival AI!',
+          headline: 'Checkmated Before Finishing!',
           explanation:
-            'The Rival AI delivered checkmate before you completed your formation. Retry the stage and keep your King safe!',
+            'Your rival found checkmate before your formation was complete. Regroup, shelter your King, and try a cleaner route!',
         }
       : {
           status: 'failed',
-          headline: 'Board Ended Early',
+          headline: 'Game Ended Early',
           explanation:
-            'You checkmated the AI before finishing your formation — the blueprint can no longer be completed.',
+            'You checkmated your rival before completing the formation — reset and sculpt the full pattern first!',
         }
   }
 
@@ -777,7 +777,7 @@ export function evaluateStoryOutcome(params: {
       status: 'failed',
       headline: 'Board Ended in a Draw',
       explanation:
-        'The game reached a draw before you finished your formation. Retry the stage cleanly!',
+        'The game ended in a draw before your formation locked in. Reset for a crisp rematch!',
     }
   }
 
@@ -787,9 +787,9 @@ export function evaluateStoryOutcome(params: {
       status: 'failed',
       headline:
         lastMoveColor !== playerColor
-          ? 'The Rival AI Broke Your Formation!'
-          : 'Formation Broken',
-      explanation: `${intact.reason ?? 'A required piece can no longer complete your blueprint.'} Retry the stage and keep your key pieces protected.`,
+          ? 'Your Rival Disrupted the Formation!'
+          : 'Formation Interrupted',
+      explanation: `${intact.reason ?? 'A key piece can no longer complete your formation.'} Retry and keep your core pieces well defended.`,
     }
   }
 
@@ -799,7 +799,7 @@ export function evaluateStoryOutcome(params: {
       return {
         status: 'failed',
         headline: 'Out of Moves!',
-        explanation: `You used all ${moveBudget} moves without completing your formation. Retry the stage and play a tighter line!`,
+        explanation: `You reached the ${moveBudget}-move budget just short of the finish. Retry and try a tighter sequence!`,
       }
     }
     const lb = estimateMinPlayerMovesToFinish(chess, scopedPuzzle, playerColor)
@@ -807,7 +807,7 @@ export function evaluateStoryOutcome(params: {
       return {
         status: 'failed',
         headline: 'Formation Out of Reach',
-        explanation: `Your formation still needs at least ${lb} more moves but only ${Math.max(0, remaining)} remain. Retry the stage and play a tighter line!`,
+        explanation: `Your formation still needs at least ${lb} more moves with only ${Math.max(0, remaining)} left. Reset and sculpt a tighter line!`,
       }
     }
   }
@@ -1702,7 +1702,7 @@ export function getStoryRivalAwareHint(
           ? `Blueprint Step: move your ${pieceName} ${bestSafeMove.from} → ${bestSafeMove.to}.`
           : cand.kind === 'recovery'
             ? `Recovery Move: return your ${pieceName} ${bestSafeMove.from} → ${bestSafeMove.to} to get back on plan.`
-            : `Safe Move: ${pieceName} ${bestSafeMove.from} → ${bestSafeMove.to} keeps your formation protected from the Rival AI.`
+            : `Safe Move: ${pieceName} ${bestSafeMove.from} → ${bestSafeMove.to} keeps your formation safely guarded from your rival.`
       return {
         moveSan: bestSafeMove.san,
         from: bestSafeMove.from,
@@ -1718,7 +1718,7 @@ export function getStoryRivalAwareHint(
     from: legal[0].from,
     to: legal[0].to,
     reason:
-      'Every move now lets the Rival AI break your formation — Rewind to your last safe position.',
+      'Every remaining move leaves your formation open to your rival — Rewind to your last calm position.',
     recommendRewind: true,
   }
 }

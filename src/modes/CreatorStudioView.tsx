@@ -18,6 +18,8 @@ import { soundEffects } from '../audio/soundEffects'
 import { ChessBoardView } from '../components/ChessBoardView'
 import { DualBoardArena } from '../components/DualBoardArena'
 import { ViewModeToggle } from '../components/ViewModeToggle'
+import { ChessPieceSvg } from '../components/pieces/ChessPieceSvg'
+import { getBoardTheme } from '../config/cosmetics'
 import { REAL_CHESS_BLUEPRINTS } from '../data/realChessLibrary'
 import { buildBlueprintFromMoves } from '../engine/blueprintGenerator'
 import type {
@@ -29,6 +31,72 @@ import type {
   VfxId,
 } from '../types/game'
 import { encodeCustomBlueprintUrl } from '../utils/challengeUrl'
+
+function formatTargetModeLabel(mode: TargetMode): string {
+  switch (mode) {
+    case 'lit-cells':
+      return 'Zone Targets'
+    case 'full-board':
+      return 'Full Board'
+    default:
+      return 'Spotlight'
+  }
+}
+
+function ShelfMiniBoard({
+  movesSan,
+  boardThemeId,
+  skinId,
+}: {
+  movesSan: string[]
+  boardThemeId: BoardThemeId
+  skinId: PieceSkinId
+}) {
+  const boardMatrix = useMemo(() => {
+    const c = new Chess()
+    for (const san of movesSan) {
+      try {
+        const res = c.move(san)
+        if (!res) break
+      } catch {
+        break
+      }
+    }
+    return c.board()
+  }, [movesSan])
+
+  const theme = getBoardTheme(boardThemeId)
+
+  return (
+    <div
+      data-testid="shelf-mini-board"
+      aria-hidden="true"
+      className="w-[68px] h-[68px] shrink-0 rounded-lg overflow-hidden border border-[#4a4742] shadow-inner grid grid-cols-8 grid-rows-8"
+    >
+      {boardMatrix.map((row, rIdx) =>
+        row.map((cell, cIdx) => {
+          const isLight = (rIdx + cIdx) % 2 === 0
+          return (
+            <span
+              key={`${rIdx}-${cIdx}`}
+              style={{ backgroundColor: isLight ? theme.lightSquare : theme.darkSquare }}
+              className="flex items-center justify-center w-full h-full"
+            >
+              {cell && (
+                <ChessPieceSvg
+                  piece={cell.type}
+                  color={cell.color}
+                  skinId={skinId}
+                  className="w-[90%] h-[90%]"
+                />
+              )}
+            </span>
+          )
+        })
+      )}
+    </div>
+  )
+}
 
 const FEATURED_COMMUNITY_BLUEPRINTS: CustomBlueprintItem[] = REAL_CHESS_BLUEPRINTS.slice(
   0,
@@ -89,6 +157,7 @@ export function CreatorStudioView({
   const [playingItem, setPlayingItem] = useState<CustomBlueprintItem | null>(
     incomingBlueprint
   )
+  const [isTestPlayingDraft, setIsTestPlayingDraft] = useState(false)
 
   // Creator Editor State
   const [fenHistory, setFenHistory] = useState<string[]>([new Chess().fen()])
@@ -245,10 +314,22 @@ export function CreatorStudioView({
     setStatusIsWarning(false)
     try {
       await navigator.clipboard.writeText(url)
-      setStatusMessage('Copied playable ?blueprint= link to clipboard!')
+      setStatusMessage('Share link copied — send it to a friend!')
     } catch {
       setStatusMessage(`Share link ready: ${url}`)
     }
+  }
+
+  const handleTestPlayDraft = () => {
+    if (movesSan.length < 2) {
+      soundEffects.playBlocked()
+      setStatusIsWarning(true)
+      setStatusMessage('Play at least 2 legal moves on the board to test-play your draft!')
+      return
+    }
+    soundEffects.playUiClick()
+    setIsTestPlayingDraft(true)
+    setPlayingItem(buildItemFromEditor())
   }
 
   if (playingItem) {
@@ -258,7 +339,9 @@ export function CreatorStudioView({
       movesSan: playingItem.movesSan,
       targetMode: playingItem.targetMode,
       title: playingItem.title,
-      subtitle: `Community Blueprint by ${playingItem.creator}`,
+      subtitle: isTestPlayingDraft
+        ? `Draft Test-Play · By ${playingItem.creator}`
+        : `Community Blueprint by ${playingItem.creator}`,
       strategySummary: playingItem.strategyNote,
       forgiving: true,
     })
@@ -271,15 +354,18 @@ export function CreatorStudioView({
             onClick={() => {
               soundEffects.playUiClick()
               setPlayingItem(null)
+              setIsTestPlayingDraft(false)
               if (incomingBlueprint) onClearIncomingBlueprint()
             }}
             className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg bg-[#21201d] hover:bg-[#3d3b38] text-xs font-bold text-stone-200 border border-[#4a4742] cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Creator Shelf
+            {isTestPlayingDraft ? 'Back to Editor' : 'Back to Creator Shelf'}
           </button>
           <span className="text-xs text-[#a3d160] font-bold">
-            Playing Community Board · By {playingItem.creator}
+            {isTestPlayingDraft
+              ? 'Test-Playing Your Draft'
+              : `Playing Community Board · By ${playingItem.creator}`}
           </span>
         </div>
 
@@ -292,8 +378,10 @@ export function CreatorStudioView({
           onChangeViewMode={onChangeViewMode}
           ghostOverlayDefault={ghostOverlayDefault}
           onToggleGhostDefault={onToggleGhostDefault}
-          coinReward={60}
-          onSolved={() => onPuzzleSolved(60)}
+          coinReward={isTestPlayingDraft ? 0 : 60}
+          onSolved={() => {
+            if (!isTestPlayingDraft) onPuzzleSolved(60)
+          }}
         />
       </div>
     )
@@ -311,7 +399,7 @@ export function CreatorStudioView({
               Community Blueprint Creator &amp; Shelf
             </h2>
             <p className="text-xs text-stone-400">
-              Sculpt any board with real legal moves (100% guaranteed solvable!), publish it, or share via URL.
+              Sculpt any board with real legal moves (100% guaranteed solvable!), test-play it, or share via link.
             </p>
           </div>
         </div>
@@ -351,7 +439,7 @@ export function CreatorStudioView({
               <div className="flex items-center gap-2 text-xs font-bold text-white">
                 <span>Sculpting Turn: {currentChess.turn() === 'w' ? 'White' : 'Black'}</span>
                 <span className="text-[11px] font-mono text-[#a3d160]">
-                  ({movesSan.length} plies)
+                  ({movesSan.length} {movesSan.length === 1 ? 'move' : 'moves'})
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -436,6 +524,14 @@ export function CreatorStudioView({
               >
                 <RotateCcw className="w-3.5 h-3.5" /> Clear Moves
               </button>
+              <button
+                type="button"
+                data-testid="creator-test-play-btn"
+                onClick={handleTestPlayDraft}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-400/45 text-xs font-bold cursor-pointer ml-auto"
+              >
+                <Play className="w-3.5 h-3.5" /> Test-Play
+              </button>
             </div>
           </div>
 
@@ -495,8 +591,8 @@ export function CreatorStudioView({
                 className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#21201d] border border-[#4a4742] text-xs text-white"
               >
                 <option value="spotlight">Spotlight Pieces</option>
-                <option value="lit-cells">Lit Cells (Any Piece)</option>
-                <option value="full-board">Full Blueprint (64 Squares)</option>
+                <option value="lit-cells">Zone Targets (Any Piece)</option>
+                <option value="full-board">Full Board (64 Squares)</option>
               </select>
             </div>
 
@@ -553,7 +649,7 @@ export function CreatorStudioView({
               {(
                 [
                   { id: 'all', label: 'All' },
-                  { id: 'lit-cells', label: 'Lit Cells' },
+                  { id: 'lit-cells', label: 'Zone Targets' },
                   { id: 'spotlight', label: 'Spotlight' },
                   { id: 'full-board', label: 'Full Board' },
                 ] as const
@@ -619,10 +715,10 @@ export function CreatorStudioView({
                     key={item.id}
                     className="rc-card p-4 flex flex-col justify-between gap-3"
                   >
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#21201d] text-[#a3d160] border border-[#3d3b38]">
-                          {item.movesSan.length} moves · {item.targetMode}
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#21201d] text-[#a3d160] border border-[#3d3b38]">
+                          {item.movesSan.length} moves · {formatTargetModeLabel(item.targetMode)}
                         </span>
                         <button
                           type="button"
@@ -638,9 +734,25 @@ export function CreatorStudioView({
                           {displayLikes}
                         </button>
                       </div>
-                      <div className="text-sm font-extrabold text-white">{item.title}</div>
-                      <div className="text-[11px] text-stone-400">By {item.creator}</div>
-                      <p className="text-xs text-stone-300 line-clamp-2">{item.strategyNote}</p>
+
+                      <div className="flex items-start gap-3">
+                        <ShelfMiniBoard
+                          movesSan={item.movesSan}
+                          boardThemeId={boardThemeId}
+                          skinId={skinId}
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-sm font-extrabold text-white leading-snug line-clamp-2">
+                            {item.title}
+                          </div>
+                          <div className="text-[11px] text-stone-400 truncate">
+                            By {item.creator}
+                          </div>
+                          <p className="text-xs text-stone-300 line-clamp-2 leading-snug">
+                            {item.strategyNote}
+                          </p>
+                        </div>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -648,6 +760,7 @@ export function CreatorStudioView({
                         type="button"
                         onClick={() => {
                           soundEffects.playUiClick()
+                          setIsTestPlayingDraft(false)
                           setPlayingItem(item)
                         }}
                         className="chess-btn-primary flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs cursor-pointer"

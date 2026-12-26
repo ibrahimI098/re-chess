@@ -1,3 +1,5 @@
+import type { UiThemeId } from '../types/game'
+
 export type AmbientMoodId =
   | 'off'
   | 'rainy-window'
@@ -45,10 +47,56 @@ export interface AmbientMoodConfig {
   name: string
   shortLabel: string
   tagline: string
+  moodLine: string
+  accentHex: string
   category: AmbientMoodCategory
   iconName: AmbientMoodIconName
   recommendedEnvironmentId: RecommendedEnvironmentId
 }
+
+export interface CozyPreset {
+  id: 'rainy-study' | 'sunlit-meadow' | 'midnight-hearth'
+  name: string
+  subtitle: string
+  moodId: AmbientMoodId
+  uiThemeId: UiThemeId
+  environmentId: RecommendedEnvironmentId
+  accentHex: string
+  iconName: AmbientMoodIconName
+}
+
+export const COZY_PRESETS: CozyPreset[] = [
+  {
+    id: 'rainy-study',
+    name: 'Rainy Study',
+    subtitle: 'Rainy Window · Walnut Study',
+    moodId: 'rainy-window',
+    uiThemeId: 'walnut-hearth',
+    environmentId: 'rainy-cafe',
+    accentHex: '#60a5fa',
+    iconName: 'CloudRain',
+  },
+  {
+    id: 'sunlit-meadow',
+    name: 'Sunlit Meadow',
+    subtitle: 'Open Meadow · Sunlit Café',
+    moodId: 'open-meadow',
+    uiThemeId: 'sunlit-cafe',
+    environmentId: 'open-meadow',
+    accentHex: '#eab308',
+    iconName: 'Wind',
+  },
+  {
+    id: 'midnight-hearth',
+    name: 'Midnight Hearth',
+    subtitle: 'Hearth Fire · Botanical Lounge',
+    moodId: 'cozy-fireplace',
+    uiThemeId: 'emerald-lounge',
+    environmentId: 'cozy-library',
+    accentHex: '#f97316',
+    iconName: 'Flame',
+  },
+]
 
 export interface AmbientSoundscapeState {
   mood: AmbientMoodId
@@ -63,6 +111,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Silence (SFX Only)',
     shortLabel: 'Off',
     tagline: 'Pure tactile board foley with no background atmosphere.',
+    moodLine: 'Only the crisp weight of carved pieces on your board.',
+    accentHex: '#a8a29e',
     category: 'focus',
     iconName: 'VolumeX',
     recommendedEnvironmentId: 'studio',
@@ -72,6 +122,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Rainy Window',
     shortLabel: 'Rainy',
     tagline: 'Steady soft rain against warm glass & cozy room hush.',
+    moodLine: 'Warm tea, soft glass rain, and unhurried calculation.',
+    accentHex: '#60a5fa',
     category: 'cozy',
     iconName: 'CloudRain',
     recommendedEnvironmentId: 'rainy-cafe',
@@ -81,6 +133,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Distant Storm',
     shortLabel: 'Storm',
     tagline: 'Gentle rain with soft, low rolling thunder far away.',
+    moodLine: 'Distant thunder rolling across the hills while you stay sheltered.',
+    accentHex: '#818cf8',
     category: 'nature',
     iconName: 'CloudLightning',
     recommendedEnvironmentId: 'neon-city',
@@ -90,6 +144,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Open Meadow Breeze',
     shortLabel: 'Meadow',
     tagline: 'Airy gusts swaying gently through sunlit tall grass.',
+    moodLine: 'Golden pollen drifting across a quiet sunlit wooden table.',
+    accentHex: '#eab308',
     category: 'nature',
     iconName: 'Wind',
     recommendedEnvironmentId: 'open-meadow',
@@ -99,6 +155,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Hearth Fireplace',
     shortLabel: 'Hearth',
     tagline: 'Warm low ember rumble & gentle cedar wood crackles.',
+    moodLine: 'Crackling cedar logs and glowing embers for late-night boards.',
+    accentHex: '#f97316',
     category: 'cozy',
     iconName: 'Flame',
     recommendedEnvironmentId: 'cozy-library',
@@ -108,6 +166,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Quiet Café',
     shortLabel: 'Café',
     tagline: 'Soft muffled room ambience & subtle warm murmur.',
+    moodLine: 'A corner table in a sunlit café with gentle afternoon hum.',
+    accentHex: '#d97706',
     category: 'cozy',
     iconName: 'Coffee',
     recommendedEnvironmentId: 'rainy-cafe',
@@ -117,6 +177,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Calm Ocean Shore',
     shortLabel: 'Ocean',
     tagline: 'Slow rhythmic surf swells & gentle water receding.',
+    moodLine: 'Unrushed coastal tides breathing in rhythm with every turn.',
+    accentHex: '#38bdf8',
     category: 'nature',
     iconName: 'Waves',
     recommendedEnvironmentId: 'ocean-pavilion',
@@ -126,6 +188,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Midnight Forest',
     shortLabel: 'Forest',
     tagline: 'Cool nocturnal breeze with gentle spaced cricket chirps.',
+    moodLine: 'Fireflies and cool pine air beneath a calm midnight canopy.',
+    accentHex: '#a3e635',
     category: 'nature',
     iconName: 'Moon',
     recommendedEnvironmentId: 'deep-cosmos',
@@ -135,6 +199,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Zen Bamboo Fountain',
     shortLabel: 'Zen',
     tagline: 'Trickling courtyard stream & occasional pure water drops.',
+    moodLine: 'Still courtyard water and falling petals for clear sightlines.',
+    accentHex: '#f472b6',
     category: 'focus',
     iconName: 'Droplets',
     recommendedEnvironmentId: 'zen-garden',
@@ -144,6 +210,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Quiet Library',
     shortLabel: 'Library',
     tagline: 'Velvet reading-room hush & calm distant clock tick.',
+    moodLine: 'Warm brass reading lamps and hushed oak shelves.',
+    accentHex: '#fbbf24',
     category: 'focus',
     iconName: 'BookOpen',
     recommendedEnvironmentId: 'cozy-library',
@@ -153,6 +221,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Alpine Wind',
     shortLabel: 'Alpine',
     tagline: 'Crisp high-altitude breeze gliding over open peaks.',
+    moodLine: 'Crisp mountain air and drifting snow for razor-sharp focus.',
+    accentHex: '#93c5fd',
     category: 'nature',
     iconName: 'Mountain',
     recommendedEnvironmentId: 'arctic-dawn',
@@ -162,6 +232,8 @@ export const AMBIENT_MOODS: AmbientMoodConfig[] = [
     name: 'Night Train Cabin',
     shortLabel: 'Train',
     tagline: 'Gentle rhythmic rail cadence, warm hum & light rain.',
+    moodLine: 'Passing lantern glow and soft rail rhythms through the night.',
+    accentHex: '#f59e0b',
     category: 'cozy',
     iconName: 'TrainFront',
     recommendedEnvironmentId: 'golden-hour',

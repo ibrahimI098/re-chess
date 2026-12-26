@@ -36,6 +36,10 @@ export interface ShareCardParams {
   badgeText?: string
   /** Optional player display name */
   playerName?: string
+  /** Optional equipped Architect Title stamp (e.g., "Rainy Day Thinker") */
+  architectTitle?: string
+  /** Whether this solve set a new Personal Best */
+  isNewPersonalBest?: boolean
   /** Optional PNG download filename (defaults to "re-chess-scorecard.png") */
   fileName?: string
   /** When falling back to clipboard, also trigger a PNG download if available */
@@ -174,6 +178,8 @@ export function buildWordleShareText(params: ShareCardParams): string {
     typeof params.streak === 'number' && params.streak > 0
       ? ` · 🔥 ${params.streak}d streak`
       : ''
+  const pbSuffix = params.isNewPersonalBest ? ' · ★ NEW PB!' : ''
+  const cleanTitle = params.architectTitle?.trim()
 
   const gridLines = buildSpoilerFreeEmojiGrid(
     params.targetSpecs,
@@ -183,15 +189,20 @@ export function buildWordleShareText(params: ShareCardParams): string {
   )
   const url = resolveShareUrl(params.shareUrl)
 
-  return [
+  const lines = [
     `♟️ Re:Chess · ${modeLabel}${badgeSuffix}`,
     `${displayTitle}${ecoSuffix}`,
-    `Moves ${params.moves} / Par ${params.parMoves} · ${starGlyphs}${timeSuffix}${streakSuffix}`,
+    `Moves ${params.moves} / Par ${params.parMoves} · ${starGlyphs}${timeSuffix}${streakSuffix}${pbSuffix}`,
     '',
     ...gridLines,
     '',
-    url,
-  ].join('\n')
+  ]
+  if (cleanTitle) {
+    lines.push(`🏅 ${cleanTitle}`)
+  }
+  lines.push(url)
+
+  return lines.join('\n')
 }
 
 function drawRoundedRect(
@@ -410,18 +421,21 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
     const safeTitle = truncateText(ctx, displayTitle, CARD_WIDTH - 120)
     ctx.fillText(safeTitle, CARD_WIDTH / 2, 142)
 
-    // ECO + Player / Subtitle pill row
+    // ECO + Player / Architect Title / Subtitle pill row
     const subtitleParts: string[] = []
     if (params.eco) subtitleParts.push(`ECO ${params.eco}`)
     if (params.badgeText && typeof params.streak === 'number' && params.streak > 0) {
       subtitleParts.push(params.badgeText)
     }
     if (params.playerName) subtitleParts.push(params.playerName)
+    if (params.architectTitle?.trim()) {
+      subtitleParts.push(`🏅 ${params.architectTitle.trim()}`)
+    }
     if (subtitleParts.length === 0) subtitleParts.push('100% Real-Chess Blueprint')
 
     const subText = subtitleParts.join('  ·  ')
     ctx.font = '600 15px "JetBrains Mono", ui-monospace, monospace'
-    const subW = Math.min(CARD_WIDTH - 140, (ctx.measureText?.(subText).width ?? 220) + 34)
+    const subW = Math.min(CARD_WIDTH - 104, (ctx.measureText?.(subText).width ?? 220) + 34)
     drawRoundedRect(ctx, (CARD_WIDTH - subW) / 2, 166, subW, 30, 15)
     ctx.fillStyle = 'rgba(16, 185, 129, 0.14)'
     ctx.fill()
@@ -524,7 +538,7 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
       ctx.fillText(RANKS[r], boardX - 9, boardY + r * squareSize + squareSize / 2)
     }
 
-    // 5. Star Rating Row
+    // 5. Star Rating Row (+ Optional Golden "★ NEW PB!" Chip)
     const starY = 696
     const starSpacing = 54
     const starStartX = CARD_WIDTH / 2 - starSpacing
@@ -541,6 +555,24 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
         ctx.fillStyle = '#3f4441'
         ctx.fillText('☆', sx, starY)
       }
+    }
+
+    if (params.isNewPersonalBest) {
+      const pbLabel = '★ NEW PB!'
+      const pbW = 128
+      const pbH = 30
+      const pbX = CARD_WIDTH / 2 + starSpacing + 42
+      const pbY = starY - pbH / 2
+      drawRoundedRect(ctx, pbX, pbY, pbW, pbH, 15)
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.18)'
+      ctx.fill()
+      ctx.lineWidth = 1.5
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)'
+      ctx.stroke()
+      ctx.font = '800 13px Inter, system-ui, sans-serif'
+      ctx.fillStyle = '#fde68a'
+      ctx.textAlign = 'center'
+      ctx.fillText(pbLabel, pbX + pbW / 2, starY + 1)
     }
 
     // 6. Moves vs Par Pill (+ Time chip if available)

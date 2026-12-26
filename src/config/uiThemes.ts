@@ -1,4 +1,6 @@
-import type { BoardThemeId, UiThemeId } from '../types/game'
+import type { AmbientMoodId, BoardThemeId, UiThemeId } from '../types/game'
+
+export type UiPaperTexture = 'linen' | 'blossom-paper' | 'none'
 
 export interface UiThemeConfig {
   id: UiThemeId
@@ -11,6 +13,8 @@ export interface UiThemeConfig {
   previewAccent: string
   previewText: string
   suggestedBoard: BoardThemeId
+  paperTexture: UiPaperTexture
+  suggestedMood: AmbientMoodId
 }
 
 /**
@@ -31,6 +35,8 @@ export const UI_THEMES: UiThemeConfig[] = [
     previewAccent: '#81b64c',
     previewText: '#f5f5f4',
     suggestedBoard: 'emerald-club',
+    paperTexture: 'none',
+    suggestedMood: 'library-study',
   },
   {
     id: 'sunlit-cafe',
@@ -44,6 +50,8 @@ export const UI_THEMES: UiThemeConfig[] = [
     previewAccent: '#2f7d58',
     previewText: '#231d18',
     suggestedBoard: 'classic-walnut',
+    paperTexture: 'linen',
+    suggestedMood: 'open-meadow',
   },
   {
     id: 'emerald-lounge',
@@ -57,6 +65,8 @@ export const UI_THEMES: UiThemeConfig[] = [
     previewAccent: '#43a668',
     previewText: '#edf6f0',
     suggestedBoard: 'emerald-club',
+    paperTexture: 'none',
+    suggestedMood: 'night-forest',
   },
   {
     id: 'walnut-hearth',
@@ -70,6 +80,8 @@ export const UI_THEMES: UiThemeConfig[] = [
     previewAccent: '#cf7d32',
     previewText: '#f7efe6',
     suggestedBoard: 'royal-mahogany',
+    paperTexture: 'none',
+    suggestedMood: 'cozy-fireplace',
   },
   {
     id: 'nordic-slate',
@@ -83,6 +95,8 @@ export const UI_THEMES: UiThemeConfig[] = [
     previewAccent: '#3b82f6',
     previewText: '#f1f5f9',
     suggestedBoard: 'frost-marble',
+    paperTexture: 'none',
+    suggestedMood: 'mountain-wind',
   },
   {
     id: 'sakura-daylight',
@@ -96,6 +110,8 @@ export const UI_THEMES: UiThemeConfig[] = [
     previewAccent: '#c4456f',
     previewText: '#2b1d24',
     suggestedBoard: 'sakura-garden',
+    paperTexture: 'blossom-paper',
+    suggestedMood: 'zen-fountain',
   },
 ]
 

@@ -21,14 +21,19 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
+import { CharacterPortrait } from '../components/CharacterPortrait'
 import { ChessBoardView } from '../components/ChessBoardView'
 import { DualBoardArena } from '../components/DualBoardArena'
+import {
+  getStoryWorldRival,
+  pickCharacterLine,
+  type CharacterExpression,
+} from '../data/characters'
 import { STORY_WORLDS } from '../data/realChessLibrary'
 import {
   buildStoryStageBundle,
   getStoryMoveBudget,
   getStoryRivalAggression,
-  getStoryRivalLabel,
   type StoryStageBundle,
 } from '../engine/storyBriefingEngine'
 import type {
@@ -88,8 +93,16 @@ interface StoryModeViewProps {
   storyStars: Record<string, number>
   storyUnlockAll: boolean
   onToggleUnlockAll: () => void
-  onStageSolved: (stageKey: string, stars: number, reward: number) => void
+  onStageSolved: (
+    stageKey: string,
+    stars: number,
+    reward: number,
+    meta?: { stars?: number; rewinds?: number }
+  ) => void
   playerDisplayName?: string
+  architectTitle?: string
+  onRecordPersonalBest?: (key: string, moves: number, elapsedMs: number) => boolean
+  onFlowStreak?: (streak: number) => void
 }
 
 export function StoryModeView({
@@ -105,6 +118,9 @@ export function StoryModeView({
   onToggleUnlockAll,
   onStageSolved,
   playerDisplayName,
+  architectTitle,
+  onRecordPersonalBest,
+  onFlowStreak,
 }: StoryModeViewProps) {
   const [selectedWorld, setSelectedWorld] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8>(() => {
     for (let g = 1; g <= 240; g++) {
@@ -121,6 +137,8 @@ export function StoryModeView({
   const [liveSanHistory, setLiveSanHistory] = useState<string[]>([])
   const [revealStepHints, setRevealStepHints] = useState(false)
   const [stageWasReplay, setStageWasReplay] = useState(false)
+  const [stageSolvedKey, setStageSolvedKey] = useState<string | null>(null)
+  const [newPbKey, setNewPbKey] = useState<string | null>(null)
 
   const totalStars = useMemo(
     () => Object.values(storyStars).reduce((acc, s) => acc + s, 0),
@@ -140,6 +158,7 @@ export function StoryModeView({
   }, [storyStars])
 
   const worldMeta = STORY_WORLDS.find((w) => w.worldIndex === selectedWorld) ?? STORY_WORLDS[0]
+  const worldRival = getStoryWorldRival(selectedWorld)
   const rawWorldOpponentSkin = WORLD_OPPONENT_SKINS[selectedWorld]
   const opponentSkinId: PieceSkinId =
     rawWorldOpponentSkin === skinId
@@ -169,6 +188,7 @@ export function StoryModeView({
     soundEffects.playUiClick()
     const targetKey = `w${worldIdx}-s${stageNum}`
     setStageWasReplay((storyStars[targetKey] ?? 0) > 0)
+    setStageSolvedKey(null)
     setSelectedWorld(worldIdx)
     setActiveStageNum(stageNum)
     if (options.color) setChosenColor(options.color)
@@ -289,18 +309,49 @@ export function StoryModeView({
           )}
 
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-[#21201d] text-[#a3d160] border border-[#3d3b38]">
-                  {whitePreview.puzzle.eco}
-                </span>
-                <h2 className="text-lg sm:text-xl font-extrabold text-white">
-                  {whitePreview.puzzle.title}
-                </h2>
+            <div className="space-y-2.5">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-[#21201d] text-[#a3d160] border border-[#3d3b38]">
+                    {whitePreview.puzzle.eco}
+                  </span>
+                  <h2 className="text-lg sm:text-xl font-extrabold text-white">
+                    {whitePreview.puzzle.title}
+                  </h2>
+                </div>
+                <p className="text-xs text-stone-300 max-w-2xl">
+                  Choose which side you command! You will move <strong>only your chosen color</strong> while{' '}
+                  <strong>{worldRival.name}</strong> ({worldRival.title}) replies on the opposite side.
+                </p>
               </div>
-              <p className="text-xs text-stone-300 max-w-2xl">
-                Choose which side you command! You will move <strong>only your chosen color</strong> while the Opponent AI runs the enemy strategy automatically.
-              </p>
+
+              {/* Rival Greeting Card */}
+              <div
+                data-testid="story-rival-prestage-card"
+                className="rounded-xl px-3 py-2.5 bg-[#21201d] border border-[#3d3b38] flex items-center gap-3 max-w-xl"
+              >
+                <CharacterPortrait
+                  characterId={worldRival.id}
+                  expression={stageBriefing.isBossStage ? 'impressed' : 'neutral'}
+                  size="md"
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-extrabold text-white">{worldRival.name}</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#302e2b] text-amber-300 border border-[#4a4742]">
+                      {worldRival.title}
+                    </span>
+                    {worldRival.eloTag && (
+                      <span className="text-[10px] font-mono text-stone-400">{worldRival.eloTag}</span>
+                    )}
+                  </div>
+                  <p className="text-xs text-stone-300 italic leading-snug">
+                    “{stageBriefing.isBossStage
+                      ? pickCharacterLine(worldRival, 'onRivalCounter', stageBriefing.stageKey)
+                      : worldRival.intro}”
+                  </p>
+                </div>
+              </div>
             </div>
 
             {/* Target Formation Preview Thumbnail */}
@@ -420,7 +471,7 @@ export function StoryModeView({
       ? Math.round(baseTotalReward * 0.2)
       : baseTotalReward
     const opponentAggression = getStoryRivalAggression(selectedWorld)
-    const rivalLabel = getStoryRivalLabel(opponentAggression)
+    const rivalLabel = `${worldRival.name} · ${worldRival.title}`
     const moveBudget = getStoryMoveBudget(selectedWorld, puzzle.parMoves)
     const isWorldBoss = briefing.bossKind === 'world-boss'
     const maskStepSansByDefault = selectedWorld >= 4
@@ -440,6 +491,28 @@ export function StoryModeView({
       return false
     })
     const matchedStepsCount = stepDoneFlags.filter(Boolean).length
+    const playerMovesLeft = Math.max(0, moveBudget - playerPlayedSan.length)
+    const hasCaptureRecently =
+      liveSanHistory.length > 0 && liveSanHistory[liveSanHistory.length - 1].includes('x')
+    const solvedThisStage = stageSolvedKey === briefing.stageKey
+
+    const rivalExpression: CharacterExpression = solvedThisStage
+      ? 'cheering'
+      : matchedStepsCount >= 2 || hasCaptureRecently
+        ? 'impressed'
+        : 'neutral'
+
+    const rivalBanter = solvedThisStage
+      ? pickCharacterLine(worldRival, 'onVictory', briefing.stageKey)
+      : playerMovesLeft <= 2 && playerPlayedSan.length > 0
+        ? pickCharacterLine(worldRival, 'onCloseCall', `${briefing.stageKey}-${playerPlayedSan.length}`)
+        : hasCaptureRecently
+          ? pickCharacterLine(worldRival, 'onRivalCounter', `${briefing.stageKey}-${liveSanHistory.length}`)
+          : matchedStepsCount >= 2
+            ? pickCharacterLine(worldRival, 'onFlowStreak', `${briefing.stageKey}-${matchedStepsCount}`)
+            : briefing.isBossStage
+              ? pickCharacterLine(worldRival, 'onRivalCounter', briefing.stageKey)
+              : worldRival.intro
 
     const prevGlobal = briefing.globalStageNumber - 1
     const nextGlobal = briefing.globalStageNumber + 1
@@ -479,6 +552,29 @@ export function StoryModeView({
           </div>
         )}
 
+        {/* World Rival Live Portrait & Reactive Banter */}
+        <div
+          data-testid="story-rival-banter"
+          className="rounded-xl bg-[#21201d] border border-[#3d3b38] p-2.5 flex items-center gap-2.5"
+        >
+          <CharacterPortrait
+            characterId={worldRival.id}
+            expression={rivalExpression}
+            size="sm"
+          />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-extrabold text-white">{worldRival.name}</span>
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#302e2b] text-amber-300">
+                {worldRival.title}
+              </span>
+            </div>
+            <p className="text-[11px] text-stone-300 italic leading-snug">
+              “{rivalBanter}”
+            </p>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-extrabold text-white">
             <Target className="w-4 h-4 text-[#81b64c]" />
@@ -493,7 +589,7 @@ export function StoryModeView({
             {briefing.capturesCount > 0 && (
               <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 border border-rose-500/35">
                 <Swords className="w-3 h-3 inline mr-1" />
-                {briefing.capturesCount} Piece{briefing.capturesCount > 1 ? 's' : ''} Eaten
+                {briefing.capturesCount} Capture{briefing.capturesCount > 1 ? 's' : ''}
               </span>
             )}
             {briefing.maxPieceHops >= 2 && (
@@ -507,20 +603,20 @@ export function StoryModeView({
 
         <div className="rounded-lg bg-[#21201d] border border-[#3d3b38] p-3 text-xs space-y-1.5">
           <div className="text-stone-200">
-            <strong className="text-[#a3d160]">Your Job:</strong> Move ONLY{' '}
-            <strong>{chosenColor === 'w' ? 'White' : 'Black'}</strong> pieces (at the bottom). Opponent AI plays{' '}
-            <strong>{chosenColor === 'w' ? 'Black' : 'White'}</strong> automatically! {briefing.yourJob}
+            <strong className="text-[#a3d160]">Your Job:</strong> Move{' '}
+            <strong>{chosenColor === 'w' ? 'White' : 'Black'}</strong> pieces while {worldRival.name} plays{' '}
+            <strong>{chosenColor === 'w' ? 'Black' : 'White'}</strong>. {briefing.yourJob}
           </div>
           <div className="text-rose-200/90">
-            <strong className="text-rose-300">Enemy Strategy:</strong> {briefing.enemyPlan}
+            <strong className="text-rose-300">{worldRival.name}&apos;s Plan:</strong> {briefing.enemyPlan}
           </div>
         </div>
 
         <div
           data-testid="story-lose-condition"
-          className="rounded-lg bg-rose-950/35 border border-rose-500/40 px-3 py-2 text-[11px] text-rose-100 leading-snug"
+          className="rounded-lg bg-rose-950/30 border border-rose-500/35 px-3 py-1.5 text-[11px] text-rose-100/95 leading-snug"
         >
-          <strong className="text-rose-300">⚠ {rivalLabel}:</strong> Only YOUR formation counts — finish it and you win instantly. Leave a key piece undefended or drift off-plan and the Rival AI will capture or block it; the stage fails and you must retry. Finish within <strong>{moveBudget} moves</strong>.{puzzle.forgiving ? ' Forgiving world: moves that would make your formation impossible are blocked.' : ''}
+          <strong className="text-rose-300">Stakes ({moveBudget}m budget):</strong> Complete your formation first — leave a key piece hanging and {worldRival.name} will strike!{puzzle.forgiving ? ' Safe-move guard ON.' : ''}
         </div>
 
         {briefing.multiHopJourneys.length > 0 && (
@@ -645,6 +741,7 @@ export function StoryModeView({
                   clearConfetti()
                   soundEffects.playUiClick()
                   setStageWasReplay((storyStars[briefing.stageKey] ?? 0) > 0)
+                  setStageSolvedKey(null)
                   setChosenColor('w')
                   setLiveSanHistory([])
                   setRevealStepHints(false)
@@ -661,6 +758,7 @@ export function StoryModeView({
                   clearConfetti()
                   soundEffects.playUiClick()
                   setStageWasReplay((storyStars[briefing.stageKey] ?? 0) > 0)
+                  setStageSolvedKey(null)
                   setChosenColor('b')
                   setLiveSanHistory([])
                   setRevealStepHints(false)
@@ -714,7 +812,7 @@ export function StoryModeView({
           </div>
         </div>
 
-        {/* Compact Mobile Mission Objective + Rival Warning Pill (< lg) directly above the Play Board */}
+        {/* Compact Mobile Mission Objective + World Rival Pill (< lg) directly above the Play Board */}
         <div
           data-testid="story-mobile-mission-pill"
           className={`lg:hidden rounded-xl px-3 py-2.5 border space-y-1.5 ${
@@ -723,23 +821,37 @@ export function StoryModeView({
               : 'bg-[#21201d] border-[#3d3b38]'
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-            <span className="inline-flex items-center gap-1 font-extrabold text-white">
-              {briefing.isBossStage ? (
-                isWorldBoss ? (
-                  <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                ) : (
-                  <Skull className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                )
-              ) : (
-                <Target className="w-3.5 h-3.5 text-[#a3d160] shrink-0" />
-              )}
-              {briefing.isBossStage
-                ? briefing.bossTitle
-                : `Mission (${chosenColor === 'w' ? 'White' : 'Black'})`}
-            </span>
-            <span className="px-2 py-0.5 rounded bg-rose-950/60 border border-rose-500/40 text-rose-200 font-bold">
-              ⚠ {rivalLabel} · {moveBudget}m max
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-2 min-w-0">
+              <CharacterPortrait
+                characterId={worldRival.id}
+                expression={rivalExpression}
+                size="sm"
+              />
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-1 font-extrabold text-white">
+                  {briefing.isBossStage ? (
+                    isWorldBoss ? (
+                      <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    ) : (
+                      <Skull className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    )
+                  ) : (
+                    <Target className="w-3.5 h-3.5 text-[#a3d160] shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {briefing.isBossStage
+                      ? briefing.bossTitle
+                      : `vs ${worldRival.name} (${chosenColor === 'w' ? 'White' : 'Black'})`}
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone-400 italic truncate">
+                  “{rivalBanter}”
+                </p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 rounded bg-rose-950/60 border border-rose-500/40 text-rose-200 font-bold shrink-0">
+              {moveBudget}m max
             </span>
           </div>
           <p className="text-xs text-stone-200 leading-snug">
@@ -761,6 +873,9 @@ export function StoryModeView({
           extraSolveBadge={extraSolveBadge}
           modeLabel="Story Mode"
           playerDisplayName={playerDisplayName}
+          architectTitle={architectTitle}
+          isNewPersonalBest={newPbKey === puzzle.id}
+          onFlowStreak={onFlowStreak}
           singleSideColor={chosenColor}
           moveBudget={moveBudget}
           opponentAggression={opponentAggression}
@@ -773,7 +888,20 @@ export function StoryModeView({
               setStageWasReplay(true)
             }
           }}
-          onSolved={(stats) => onStageSolved(briefing.stageKey, stats.stars, baseTotalReward)}
+          onSolved={(stats) => {
+            setStageSolvedKey(briefing.stageKey)
+            const isPb =
+              onRecordPersonalBest?.(
+                `story-${briefing.stageKey}-${chosenColor}`,
+                stats.moves,
+                stats.elapsedMs
+              ) ?? false
+            setNewPbKey(isPb ? puzzle.id : null)
+            onStageSolved(briefing.stageKey, stats.stars, baseTotalReward, {
+              stars: stats.stars,
+              rewinds: stats.rewinds,
+            })
+          }}
           showPlayNextButton={briefing.globalStageNumber < 240}
           onPlayNext={() => navigateToGlobalStage(nextGlobal, false)}
           playNextLabel={`Next Stage (Pick Side · ${nextGlobal} / 240)`}
@@ -811,6 +939,7 @@ export function StoryModeView({
           </div>
           <button
             type="button"
+            data-testid="story-unlock-all-toggle"
             onClick={() => {
               soundEffects.playUiClick()
               onToggleUnlockAll()
@@ -822,7 +951,7 @@ export function StoryModeView({
             }`}
           >
             {storyUnlockAll ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-            {storyUnlockAll ? 'Playtest: All 8 Worlds Unlocked' : 'Unlock All 8 Worlds (Playtest)'}
+            {storyUnlockAll ? 'Free Explore: All Worlds Open' : 'Open All Worlds'}
           </button>
         </div>
       </div>
@@ -835,6 +964,7 @@ export function StoryModeView({
             (_, i) => storyStars[`w${w.worldIndex}-s${i + 1}`] ?? 0
           ).reduce((a, b) => a + b, 0)
           const selected = selectedWorld === w.worldIndex
+          const cardRival = getStoryWorldRival(w.worldIndex)
           return (
             <button
               key={w.worldIndex}
@@ -854,12 +984,15 @@ export function StoryModeView({
                   World {w.worldIndex}
                   <span className="hidden sm:inline"> · {w.eloRange}</span>
                 </span>
-                <span className="text-amber-300 font-mono">{worldStarTotal}/90 ★</span>
+                <span className="text-amber-300 font-mono tabular-nums">{worldStarTotal}/90 ★</span>
               </div>
               <div className="text-xs sm:text-sm font-extrabold text-white mt-0.5 truncate">
                 {w.name}
               </div>
-              <div className="text-[10px] sm:text-[11px] text-stone-400 mt-0.5 sm:mt-1 line-clamp-1 sm:line-clamp-2">
+              <div className="text-[10px] font-semibold text-amber-300/90 mt-0.5 truncate">
+                Rival: {cardRival.name} · {cardRival.title}
+              </div>
+              <div className="text-[10px] sm:text-[11px] text-stone-400 mt-0.5 line-clamp-1 sm:line-clamp-2">
                 {w.description}
               </div>
             </button>
@@ -869,17 +1002,30 @@ export function StoryModeView({
 
       {/* Selected World's 30 Stages */}
       <div className="rc-card p-3.5 sm:p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm sm:text-base font-extrabold text-white">
-              World {worldMeta.worldIndex}: {worldMeta.name} ({worldMeta.rankTitle} · Elo{' '}
-              {worldMeta.eloRange})
-            </h3>
-            <p className="text-xs text-stone-400">
-              Stages 1–10: Zone Targets · Stages 11–20: Spotlight Pieces · Stages 21–30: Full Counter Mastery · Bosses at #10, #20 &amp; #30
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <CharacterPortrait
+              characterId={worldRival.id}
+              expression="neutral"
+              size="md"
+            />
+            <div className="min-w-0 space-y-0.5">
+              <h3 className="text-sm sm:text-base font-extrabold text-white">
+                World {worldMeta.worldIndex}: {worldMeta.name} ({worldMeta.rankTitle} · Elo{' '}
+                {worldMeta.eloRange})
+              </h3>
+              <p className="text-xs text-stone-200 italic leading-snug">
+                <span className="not-italic font-bold text-amber-300 mr-1.5">
+                  {worldRival.name} ({worldRival.title}):
+                </span>
+                “{worldRival.intro}”
+              </p>
+              <p className="text-[11px] text-stone-400">
+                Stages 1–10: Zone Targets · Stages 11–20: Spotlight Pieces · Stages 21–30: Full Counter Mastery · Bosses at #10, #20 &amp; #30
+              </p>
+            </div>
           </div>
-          <div className="relative w-full sm:w-auto">
+          <div className="relative w-full sm:w-auto shrink-0">
             <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
