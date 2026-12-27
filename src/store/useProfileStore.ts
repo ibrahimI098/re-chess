@@ -9,6 +9,13 @@ import {
   getBoardTheme,
   getEnvironment,
 } from '../config/cosmetics'
+import {
+  CLUB_COIN_MULTIPLIER,
+  createDefaultEntitlements,
+  getProductById,
+  isStylePackSkuId,
+  isValidSkuId,
+} from '../config/monetization'
 import { evaluateUnlockedStamps, getStampById } from '../config/stamps'
 import { UI_THEMES } from '../config/uiThemes'
 import {
@@ -28,10 +35,13 @@ import type {
   BoardViewMode,
   CustomBlueprintItem,
   EloSource,
+  EntitlementProvider,
   EnvironmentId,
   LinkedChessAccount,
+  MonetizationSkuId,
   PersonalBestRecord,
   PieceSkinId,
+  PlayerEntitlements,
   PlayerProfile,
   UiThemeId,
   VfxId,
@@ -96,6 +106,8 @@ function getOffsetDateStr(dateStr: string, offsetDays: number): string | null {
  * - Same day: preserves streak & shields unchanged.
  * - Consecutive day (1 day gap): increments streak and grants +1 Streak Shield
  *   on every 3-day streak milestone (capped at 2).
+ * - Club Pass (`hasUnlimitedShields = true`) with any skipped day(s) and `prevStreak > 0`:
+ *   preserves & increments the streak WITHOUT consuming `streakFreezes` and flags `shieldUsed`.
  * - Single missed day (2 day gap) with `streakFreezes > 0` and `prevStreak > 0`:
  *   consumes 1 Streak Shield, preserves & increments the streak, and flags `shieldUsed`.
  * - 2+ missed days or 0 shields on a missed day: resets streak to 1.
@@ -104,7 +116,8 @@ export function resolveDailyStreakUpdate(
   prevStreak: number,
   lastDailyDate: string | undefined,
   dateStr: string,
-  streakFreezes = 0
+  streakFreezes = 0,
+  hasUnlimitedShields = false
 ): DailyStreakResolution {
   const safePrev = clampNonNegativeInt(prevStreak, 0)
   const safeFreezes = clampStreakFreezes(streakFreezes)
@@ -146,6 +159,23 @@ export function resolveDailyStreakUpdate(
     }
   }
 
+  // Club Pass Unlimited Streak Shields: any skipped day(s) keep the streak alive without consuming freezes
+  if (
+    hasUnlimitedShields &&
+    safePrev > 0 &&
+    lastDailyDate &&
+    /^\d{4}-\d{2}-\d{2}$/.test(lastDailyDate) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(dateStr) &&
+    dateStr > lastDailyDate
+  ) {
+    return {
+      nextStreak: safePrev + 1,
+      nextFreezes: safeFreezes,
+      shieldUsed: true,
+      earnedShield: false,
+    }
+  }
+
   const twoDaysAgoStr = getOffsetDateStr(dateStr, -2)
   if (twoDaysAgoStr && lastDailyDate === twoDaysAgoStr && safePrev > 0 && safeFreezes > 0) {
     return {
@@ -166,15 +196,22 @@ export function resolveDailyStreakUpdate(
 
 /**
  * Computes the next daily streak from the previous streak, last solved local date,
- * today's local date (`YYYY-MM-DD`), and optional Streak Shield count.
+ * today's local date (`YYYY-MM-DD`), optional Streak Shield count, and optional Club Pass unlimited shields.
  */
 export function computeNextDailyStreak(
   prevStreak: number,
   lastDailyDate: string | undefined,
   dateStr: string,
-  streakFreezes = 0
+  streakFreezes = 0,
+  hasUnlimitedShields = false
 ): number {
-  return resolveDailyStreakUpdate(prevStreak, lastDailyDate, dateStr, streakFreezes).nextStreak
+  return resolveDailyStreakUpdate(
+    prevStreak,
+    lastDailyDate,
+    dateStr,
+    streakFreezes,
+    hasUnlimitedShields
+  ).nextStreak
 }
 
 export function isBetterPersonalBest(
@@ -314,6 +351,58 @@ function sanitizeLinkedChessAccount(raw: unknown): LinkedChessAccount | undefine
   }
 }
 
+function sanitizeEntitlements(raw: unknown): PlayerEntitlements {
+  if (!isPlainObject(raw)) {
+    return createDefaultEntitlements()
+  }
+
+  const ownedPacks = Array.from(
+    new Set<MonetizationSkuId>(
+      sanitizeStringArray(raw.ownedPacks).filter((id): id is MonetizationSkuId =>
+        isStylePackSkuId(id)
+      )
+    )
+  )
+
+  let purchasedAt: Record<string, string> | undefined
+  if (isPlainObject(raw.purchasedAt)) {
+    const cleanDates: Record<string, string> = {}
+    for (const [k, v] of Object.entries(raw.purchasedAt)) {
+      if (FORBIDDEN_KEYS.has(k) || !isValidSkuId(k)) continue
+      if (typeof v === 'string' && v.trim().length > 0) {
+        cleanDates[k] = v.trim().slice(0, 40)
+      }
+    }
+    if (Object.keys(cleanDates).length > 0) {
+      purchasedAt = cleanDates
+    }
+  }
+
+  const provider: EntitlementProvider | undefined =
+    raw.provider === 'paddle' ||
+    raw.provider === 'lemonsqueezy' ||
+    raw.provider === 'preview-local'
+      ? raw.provider
+      : undefined
+
+  return {
+    hasClubPass: raw.hasClubPass === true,
+    hasCosmeticsVault: raw.hasCosmeticsVault === true,
+    ownedPacks,
+    ...(purchasedAt ? { purchasedAt } : {}),
+    ...(provider ? { provider } : {}),
+  }
+}
+
+function applyClubCoinBoost(
+  coins: number,
+  profile: Pick<PlayerProfile, 'entitlements'>
+): number {
+  const safe = clampNonNegativeInt(coins, 0)
+  if (safe <= 0) return 0
+  return profile.entitlements?.hasClubPass ? Math.round(safe * CLUB_COIN_MULTIPLIER) : safe
+}
+
 function withEvaluatedStamps(profile: PlayerProfile): PlayerProfile {
   const unlockedStamps = evaluateUnlockedStamps(profile)
   const equippedValid =
@@ -338,6 +427,8 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
     ? (rawInput as Partial<PlayerProfile>)
     : {}
 
+  const sanitizedEntitlements = sanitizeEntitlements(parsed.entitlements)
+
   const validSkinIds = new Set<string>(PIECE_SKINS.map((s) => s.id))
   const validBoardIds = new Set<string>(BOARD_THEMES.map((b) => b.id))
   const validVfxIds = new Set<string>(VFX_EFFECTS.map((v) => v.id))
@@ -346,6 +437,7 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
   const mergedSkins = Array.from(
     new Set<PieceSkinId>([
       'staunton',
+      ...(sanitizedEntitlements.hasCosmeticsVault ? PIECE_SKINS.map((s) => s.id) : []),
       ...(sanitizeStringArray(parsed.unlockedSkins).filter((id) =>
         validSkinIds.has(id)
       ) as PieceSkinId[]),
@@ -356,6 +448,7 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
       'emerald-club',
       'architect-cyan',
       'lichess-classic',
+      ...(sanitizedEntitlements.hasCosmeticsVault ? BOARD_THEMES.map((b) => b.id) : []),
       ...(sanitizeStringArray(parsed.unlockedBoards).filter((id) =>
         validBoardIds.has(id)
       ) as BoardThemeId[]),
@@ -364,6 +457,7 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
   const mergedVfx = Array.from(
     new Set<VfxId>([
       'emerald-snap',
+      ...(sanitizedEntitlements.hasCosmeticsVault ? VFX_EFFECTS.map((v) => v.id) : []),
       ...(sanitizeStringArray(parsed.unlockedVfx).filter((id) =>
         validVfxIds.has(id)
       ) as VfxId[]),
@@ -372,6 +466,7 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
   const mergedEnvs = Array.from(
     new Set<EnvironmentId>([
       'studio',
+      ...(sanitizedEntitlements.hasCosmeticsVault ? ENVIRONMENTS.map((e) => e.id) : []),
       ...(sanitizeStringArray(parsed.unlockedEnvironments).filter((id) =>
         validEnvIds.has(id)
       ) as EnvironmentId[]),
@@ -502,6 +597,7 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
     maxFlowStreak: clampNonNegativeInt(parsed.maxFlowStreak, 0),
     solvedWithMoodCount: clampNonNegativeInt(parsed.solvedWithMoodCount, 0),
     zeroRewindThreeStarCount: clampNonNegativeInt(parsed.zeroRewindThreeStarCount, 0),
+    entitlements: sanitizedEntitlements,
   }
 
   return withEvaluatedStamps(hydrated)
@@ -652,7 +748,7 @@ export function useProfileStore() {
 
         return withEvaluatedStamps({
           ...prev,
-          coins: prev.coins + safeCoins,
+          coins: prev.coins + applyClubCoinBoost(safeCoins, prev),
           puzzlesSolved: prev.puzzlesSolved + 1,
           solvedWithMoodCount,
           zeroRewindThreeStarCount,
@@ -672,7 +768,8 @@ export function useProfileStore() {
           snap.dailyStreak,
           snap.lastDailyDate,
           dateStr,
-          snap.streakFreezes ?? 0
+          snap.streakFreezes ?? 0,
+          Boolean(snap.entitlements?.hasClubPass)
         )
         setLastStreakShieldSaved(previewRes.shieldUsed)
       }
@@ -705,7 +802,8 @@ export function useProfileStore() {
           prev.dailyStreak,
           prev.lastDailyDate,
           dateStr,
-          prev.streakFreezes ?? 0
+          prev.streakFreezes ?? 0,
+          Boolean(prev.entitlements?.hasClubPass)
         )
 
         const events: DailyQuestEventType[] = ['daily_solve']
@@ -726,7 +824,7 @@ export function useProfileStore() {
 
         return withEvaluatedStamps({
           ...prev,
-          coins: prev.coins + safeCoins,
+          coins: prev.coins + applyClubCoinBoost(safeCoins, prev),
           completedDailyKeys: [...prev.completedDailyKeys, dailyKey].slice(
             -MAX_COMPLETED_DAILY_KEYS
           ),
@@ -763,7 +861,7 @@ export function useProfileStore() {
           ((meta?.stars ?? 0) >= 3 && meta?.rewinds === 0 ? 1 : 0)
         return withEvaluatedStamps({
           ...prev,
-          coins: alreadyDone ? prev.coins : prev.coins + safeCoins,
+          coins: alreadyDone ? prev.coins : prev.coins + applyClubCoinBoost(safeCoins, prev),
           mentorKarma: alreadyDone ? prev.mentorKarma : prev.mentorKarma + 15,
           completedAcademyIds: alreadyDone
             ? prev.completedAcademyIds
@@ -797,11 +895,11 @@ export function useProfileStore() {
           (prev.zeroRewindThreeStarCount ?? 0) +
           (resolvedStars >= 3 && meta?.rewinds === 0 ? 1 : 0)
 
+        const baseReward = isFirstCompletion ? safeCoins : Math.round(safeCoins * 0.2)
+
         return withEvaluatedStamps({
           ...prev,
-          coins: isFirstCompletion
-            ? prev.coins + safeCoins
-            : prev.coins + Math.round(safeCoins * 0.2),
+          coins: prev.coins + applyClubCoinBoost(baseReward, prev),
           storyStars: { ...prev.storyStars, [stageKey]: nextStars },
           puzzlesSolved: isFirstCompletion ? prev.puzzlesSolved + 1 : prev.puzzlesSolved,
           solvedWithMoodCount,
@@ -833,7 +931,7 @@ export function useProfileStore() {
 
         return withEvaluatedStamps({
           ...prev,
-          coins: done ? prev.coins : prev.coins + safeCoins,
+          coins: done ? prev.coins : prev.coins + applyClubCoinBoost(safeCoins, prev),
           completedDetectiveIds: done
             ? prev.completedDetectiveIds
             : [...prev.completedDetectiveIds, caseId],
@@ -884,7 +982,7 @@ export function useProfileStore() {
     setProfile((prev) =>
       withEvaluatedStamps({
         ...prev,
-        coins: prev.coins + safeCoins,
+        coins: prev.coins + applyClubCoinBoost(safeCoins, prev),
         sabotageWins: prev.sabotageWins + 1,
         competitiveElo: ranked
           ? clampElo(prev.competitiveElo + 12)
@@ -909,7 +1007,7 @@ export function useProfileStore() {
       setProfile((prev) =>
         withEvaluatedStamps({
           ...prev,
-          coins: prev.coins + safeCoins,
+          coins: prev.coins + applyClubCoinBoost(safeCoins, prev),
           competitiveElo: isRanked
             ? clampElo(prev.competitiveElo + delta)
             : clampElo(prev.competitiveElo),
@@ -934,7 +1032,7 @@ export function useProfileStore() {
     setProfile((prev) =>
       withEvaluatedStamps({
         ...prev,
-        coins: prev.coins + safeCoins,
+        coins: prev.coins + applyClubCoinBoost(safeCoins, prev),
         mentorKarma: prev.mentorKarma + safeKarma,
         coopGamesCompleted: prev.coopGamesCompleted + 1,
         puzzlesSolved: prev.puzzlesSolved + 1,
@@ -954,7 +1052,7 @@ export function useProfileStore() {
       setProfile((prev) =>
         withEvaluatedStamps({
           ...prev,
-          coins: prev.coins + safeCoins,
+          coins: prev.coins + applyClubCoinBoost(safeCoins, prev),
           mentorKarma: prev.mentorKarma + safeKarma,
           competitiveElo: ranked
             ? clampElo(prev.competitiveElo + safeEloGain)
@@ -1227,6 +1325,106 @@ export function useProfileStore() {
     setProfile((prev) => ({ ...prev, uiTheme: theme }))
   }, [])
 
+  const grantEntitlement = useCallback(
+    (skuId: MonetizationSkuId, provider: EntitlementProvider = 'preview-local') => {
+      if (!isValidSkuId(skuId)) return
+      const validProvider: EntitlementProvider =
+        provider === 'paddle' || provider === 'lemonsqueezy' || provider === 'preview-local'
+          ? provider
+          : 'preview-local'
+
+      setProfile((prev) => {
+        const currentEnt = sanitizeEntitlements(prev.entitlements)
+        const nowIso = new Date().toISOString()
+        const nextPurchasedAt: Record<string, string> = {
+          ...(currentEnt.purchasedAt ?? {}),
+        }
+        if (!nextPurchasedAt[skuId]) {
+          nextPurchasedAt[skuId] = nowIso
+        }
+
+        if (skuId === 'club-pass-lifetime') {
+          const nextEntitlements: PlayerEntitlements = {
+            ...currentEnt,
+            hasClubPass: true,
+            purchasedAt: nextPurchasedAt,
+            provider: validProvider,
+          }
+          return withEvaluatedStamps({
+            ...prev,
+            entitlements: nextEntitlements,
+          })
+        }
+
+        if (skuId === 'cosmetics-vault-lifetime') {
+          const nextEntitlements: PlayerEntitlements = {
+            ...currentEnt,
+            hasCosmeticsVault: true,
+            purchasedAt: nextPurchasedAt,
+            provider: validProvider,
+          }
+          return withEvaluatedStamps({
+            ...prev,
+            unlockedSkins: Array.from(
+              new Set<PieceSkinId>([...prev.unlockedSkins, ...PIECE_SKINS.map((s) => s.id)])
+            ),
+            unlockedBoards: Array.from(
+              new Set<BoardThemeId>([...prev.unlockedBoards, ...BOARD_THEMES.map((b) => b.id)])
+            ),
+            unlockedVfx: Array.from(
+              new Set<VfxId>([...prev.unlockedVfx, ...VFX_EFFECTS.map((v) => v.id)])
+            ),
+            unlockedEnvironments: Array.from(
+              new Set<EnvironmentId>([
+                ...(prev.unlockedEnvironments ?? ['studio']),
+                ...ENVIRONMENTS.map((e) => e.id),
+              ])
+            ),
+            entitlements: nextEntitlements,
+          })
+        }
+
+        const product = getProductById(skuId)
+        if (!product.packContents) return prev
+
+        const alreadyOwnedPack = currentEnt.ownedPacks.includes(skuId)
+        const bonusCoins = alreadyOwnedPack ? 0 : clampNonNegativeInt(product.packContents.bonusCoins, 0)
+        const nextOwnedPacks = alreadyOwnedPack
+          ? currentEnt.ownedPacks
+          : [...currentEnt.ownedPacks, skuId]
+
+        const nextEntitlements: PlayerEntitlements = {
+          ...currentEnt,
+          ownedPacks: nextOwnedPacks,
+          purchasedAt: nextPurchasedAt,
+          provider: validProvider,
+        }
+
+        return withEvaluatedStamps({
+          ...prev,
+          coins: prev.coins + bonusCoins,
+          unlockedSkins: Array.from(
+            new Set<PieceSkinId>([...prev.unlockedSkins, ...product.packContents.skins])
+          ),
+          unlockedBoards: Array.from(
+            new Set<BoardThemeId>([...prev.unlockedBoards, ...product.packContents.boards])
+          ),
+          unlockedVfx: Array.from(
+            new Set<VfxId>([...prev.unlockedVfx, ...product.packContents.vfx])
+          ),
+          unlockedEnvironments: Array.from(
+            new Set<EnvironmentId>([
+              ...(prev.unlockedEnvironments ?? ['studio']),
+              ...product.packContents.environments,
+            ])
+          ),
+          entitlements: nextEntitlements,
+        })
+      })
+    },
+    []
+  )
+
   return {
     profile,
     lastStreakShieldSaved,
@@ -1258,6 +1456,7 @@ export function useProfileStore() {
     unlockAndEquipBoard,
     unlockAndEquipVfx,
     unlockAndEquipEnvironment,
+    grantEntitlement,
     toggleSound,
     setAmbientMood,
     setAmbientVisualsEnabled,

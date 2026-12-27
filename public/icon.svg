@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Re:Chess Emblem">
+  <defs>
+    <linearGradient id="rc-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#262421" />
+      <stop offset="100%" stop-color="#141311" />
+    </linearGradient>
+    <linearGradient id="rc-crown" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#b4e070" />
+      <stop offset="60%" stop-color="#81b64c" />
+      <stop offset="100%" stop-color="#5e8e33" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#rc-bg)" />
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#81b64c" stroke-width="18" stroke-opacity="0.85" />
+  <path
+    d="M116 364h280v42a16 16 0 0 1-16 16H132a16 16 0 0 1-16-16v-42z"
+    fill="#f5f5f4"
+  />
+  <path
+    d="M138 338L104 188l90 66 62-112 62 112 90-66-34 150z"
+    fill="url(#rc-crown)"
+  />
+  <circle cx="104" cy="162" r="24" fill="#f5f5f4" />
+  <circle cx="256" cy="116" r="28" fill="#f5f5f4" />
+  <circle cx="408" cy="162" r="24" fill="#f5f5f4" />
+  <rect x="148" y="380" width="216" height="10" rx="5" fill="#81b64c" fill-opacity="0.6" />
+</svg>

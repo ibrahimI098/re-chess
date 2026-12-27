@@ -262,6 +262,24 @@ export interface DailyQuestState {
   claimedIds: string[]
 }
 
+export type MonetizationSkuId =
+  | 'club-pass-lifetime'
+  | 'cosmetics-vault-lifetime'
+  | 'pack-cozy-cabin'
+  | 'pack-tournament-pro'
+  | 'pack-royal-marble'
+  | 'pack-midnight-neon'
+
+export type EntitlementProvider = 'paddle' | 'lemonsqueezy' | 'preview-local'
+
+export interface PlayerEntitlements {
+  hasClubPass: boolean
+  hasCosmeticsVault: boolean
+  ownedPacks: MonetizationSkuId[]
+  purchasedAt?: Record<string, string>
+  provider?: EntitlementProvider
+}
+
 export interface PlayerProfile {
   uid: string
   email?: string
@@ -313,6 +331,7 @@ export interface PlayerProfile {
   maxFlowStreak?: number
   solvedWithMoodCount?: number
   zeroRewindThreeStarCount?: number
+  entitlements?: PlayerEntitlements
 }
 
 export interface TimedMove {

@@ -5,10 +5,14 @@ import {
   ChevronDown,
   ChevronUp,
   Coins,
+  Crown,
+  ExternalLink,
   Eye,
+  HeartHandshake,
   Lock,
   Palette,
   Search,
+  ShieldCheck,
   Sparkles,
   Sun,
   Zap,
@@ -29,14 +33,25 @@ import {
   getPieceSkin,
   getVfxConfig,
 } from '../config/cosmetics'
+import {
+  formatUsdCents,
+  getEffectivePriceCents,
+  getProductById,
+} from '../config/monetization'
 import { RARITY_META } from '../config/rarity'
 import { getSurfaceOverlayStyle } from '../config/surfaces'
+import {
+  isLiveCheckoutConfigured,
+  launchCheckoutOrPreview,
+} from '../services/monetizationService'
 import type {
   BoardThemeId,
   BoardViewMode,
   CosmeticRarity,
   EnvironmentId,
+  MonetizationSkuId,
   PieceSkinId,
+  PlayerEntitlements,
   PlayerProfile,
   TargetCellSpec,
   VfxId,
@@ -48,6 +63,7 @@ type SortMode = 'rarity' | 'price'
 
 interface CuratedStyleSet {
   id: string
+  skuId: MonetizationSkuId
   name: string
   tagline: string
   skinId: PieceSkinId
@@ -62,6 +78,7 @@ interface CuratedStyleSet {
 const CURATED_STYLE_SETS: CuratedStyleSet[] = [
   {
     id: 'cozy-cabin',
+    skuId: 'pack-cozy-cabin',
     name: 'Cozy Cabin',
     tagline: 'Warm maple, sculpted Dubrovnik & fireside study',
     skinId: 'dubrovnik',
@@ -74,6 +91,7 @@ const CURATED_STYLE_SETS: CuratedStyleSet[] = [
   },
   {
     id: 'tournament-pro',
+    skuId: 'pack-tournament-pro',
     name: 'Tournament Pro',
     tagline: 'Crisp club walnut & weighted boxwood precision',
     skinId: 'ebony-boxwood',
@@ -86,6 +104,7 @@ const CURATED_STYLE_SETS: CuratedStyleSet[] = [
   },
   {
     id: 'midnight-neon',
+    skuId: 'pack-midnight-neon',
     name: 'Midnight Neon',
     tagline: 'Synthwave skyline & luminous arcade lock-in',
     skinId: 'neon',
@@ -98,6 +117,7 @@ const CURATED_STYLE_SETS: CuratedStyleSet[] = [
   },
   {
     id: 'royal-marble',
+    skuId: 'pack-royal-marble',
     name: 'Royal Marble',
     tagline: 'Carved onyx marble beside a sunlit sea pavilion',
     skinId: 'marble-onyx',
@@ -124,6 +144,12 @@ interface StoreViewProps {
   onBuyOrEquipVfx: (id: VfxId, price: number) => void
   onBuyOrEquipEnvironment: (id: EnvironmentId, price: number) => void
   onChangeViewMode: (mode: BoardViewMode) => void
+  entitlements?: PlayerEntitlements
+  onGrantEntitlement?: (
+    skuId: MonetizationSkuId,
+    provider?: 'paddle' | 'lemonsqueezy' | 'preview-local'
+  ) => void
+  onOpenLegal?: (tab: 'pledge' | 'privacy' | 'terms') => void
 }
 
 export function StoreView({
@@ -133,7 +159,12 @@ export function StoreView({
   onBuyOrEquipVfx,
   onBuyOrEquipEnvironment,
   onChangeViewMode,
+  entitlements,
+  onGrantEntitlement,
+  onOpenLegal,
 }: StoreViewProps) {
+  const activeEntitlements = entitlements ?? profile.entitlements
+  const liveCheckoutReady = useMemo(() => isLiveCheckoutConfigured(), [])
   const [activeCategory, setActiveCategory] = useState<StoreCategory>('pieces')
   const [filterMode, setFilterMode] = useState<FilterMode>('all')
   const [sortMode, setSortMode] = useState<SortMode>('rarity')
@@ -488,6 +519,38 @@ export function StoreView({
   const previewCta = getCtaProps(previewedMeta)
   const previewRarity = RARITY_META[previewedMeta.rarity]
 
+  const clubProduct = useMemo(() => getProductById('club-pass-lifetime'), [])
+  const vaultProduct = useMemo(() => getProductById('cosmetics-vault-lifetime'), [])
+  const clubPrice = useMemo(
+    () => getEffectivePriceCents('club-pass-lifetime', activeEntitlements),
+    [activeEntitlements]
+  )
+  const vaultPrice = useMemo(
+    () => getEffectivePriceCents('cosmetics-vault-lifetime', activeEntitlements),
+    [activeEntitlements]
+  )
+
+  const handlePurchaseSku = (skuId: MonetizationSkuId) => {
+    const product = getProductById(skuId)
+    const priceInfo = getEffectivePriceCents(skuId, activeEntitlements)
+    if (priceInfo.alreadyOwned) {
+      soundEffects.playUiClick()
+      setToastMsg(`${product.shortName} is already owned forever!`)
+      return
+    }
+
+    const launch = launchCheckoutOrPreview(skuId, profile.uid)
+    if (launch.mode === 'live-redirect') {
+      soundEffects.playUiClick()
+      setToastMsg(`Opening secure checkout for ${product.shortName} (${formatUsdCents(priceInfo.priceCents)})...`)
+      return
+    }
+
+    soundEffects.playCoinClaim()
+    onGrantEntitlement?.(skuId, 'preview-local')
+    setToastMsg(`Unlocked ${product.shortName} (Local Preview)!`)
+  }
+
   return (
     <div className="space-y-5">
       {/* Header Card */}
@@ -514,7 +577,192 @@ export function StoreView({
         </div>
       </div>
 
-      {/* 1-Tap Curated Style Sets (Previews Pieces + Board + FX + 3D Scene together) */}
+      {/* Supporter & Lifetime Unlocks (All <= $4.99 · No Subscriptions · 0 Ads) */}
+      <div
+        data-testid="store-supporter-section"
+        className="rc-card p-4 sm:p-5 space-y-3.5 border-amber-400/30 bg-gradient-to-br from-[#302e2b] via-[#2b2926] to-[#242320]"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Crown className="w-4 h-4 text-amber-300 shrink-0" />
+              <h3 className="text-sm sm:text-base font-extrabold text-white">
+                Supporter &amp; Lifetime Unlocks
+              </h3>
+              <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#81b64c]/20 border border-[#81b64c]/50 text-[#a3d160]">
+                All ≤ $4.99 · No Subscriptions · 0 Ads
+              </span>
+            </div>
+            <p className="text-xs text-stone-300 leading-relaxed">
+              No subscriptions. No ads. Nothing over $4.99. Everything gameplay-related is free forever.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            data-testid="store-fair-play-pledge-btn"
+            onClick={() => {
+              soundEffects.playUiClick()
+              if (onOpenLegal) {
+                onOpenLegal('pledge')
+              } else {
+                setToastMsg(
+                  '100% Fair Play Pledge: Zero ads, zero subscriptions, nothing over $4.99, and all gameplay is free forever.'
+                )
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-[#21201d] hover:bg-[#3d3b38] border border-emerald-400/35 text-emerald-200 text-xs font-bold transition cursor-pointer shrink-0"
+          >
+            <HeartHandshake className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+            100% Fair Play Pledge
+          </button>
+        </div>
+
+        {/* 2-Card Flagship Banner: Re:Chess Club Lifetime + Complete Cosmetics Vault */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {[
+            {
+              product: clubProduct,
+              priceInfo: clubPrice,
+              accent: 'amber' as const,
+              testId: 'sku-card-club-pass-lifetime',
+            },
+            {
+              product: vaultProduct,
+              priceInfo: vaultPrice,
+              accent: 'emerald' as const,
+              testId: 'sku-card-cosmetics-vault-lifetime',
+            },
+          ].map(({ product, priceInfo, accent, testId }) => {
+            const isOwned = priceInfo.alreadyOwned
+            const effectiveLabel = formatUsdCents(priceInfo.priceCents)
+            const baseLabel = formatUsdCents(priceInfo.basePriceCents)
+            const savingsLabel = formatUsdCents(priceInfo.discountCents)
+            const hasClubDiscount =
+              product.id === 'cosmetics-vault-lifetime' &&
+              !isOwned &&
+              Boolean(activeEntitlements?.hasClubPass) &&
+              priceInfo.discountCents > 0
+
+            return (
+              <div
+                key={product.id}
+                data-testid={testId}
+                className={`rounded-xl p-4 border flex flex-col justify-between gap-3 ${
+                  isOwned
+                    ? 'bg-[#21201d] border-[#81b64c]/60'
+                    : accent === 'amber'
+                      ? 'bg-[#21201d] border-amber-400/40'
+                      : 'bg-[#21201d] border-emerald-400/35'
+                }`}
+              >
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-extrabold text-white">
+                          {product.name}
+                        </span>
+                        {product.badge && (
+                          <span
+                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                              accent === 'amber'
+                                ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                                : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                            }`}
+                          >
+                            {product.badge}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-stone-400 mt-0.5 leading-snug">
+                        {product.tagline}
+                      </p>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      {isOwned ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#a3d160]">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          Owned Forever ✓
+                        </span>
+                      ) : (
+                        <div className="flex flex-col items-end">
+                          <div className="flex items-baseline gap-1.5">
+                            {priceInfo.discountCents > 0 && (
+                              <span className="text-xs font-mono line-through text-stone-500">
+                                {baseLabel}
+                              </span>
+                            )}
+                            <span className="text-base font-black text-white tabular-nums">
+                              {effectiveLabel}
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-stone-400">one-time</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {!isOwned && priceInfo.discountCents > 0 && (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#81b64c]/15 border border-[#81b64c]/45 text-[#a3d160] text-[11px] font-bold">
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      {hasClubDiscount
+                        ? `Club Member Discount: ${effectiveLabel} (Save ${savingsLabel})`
+                        : `${priceInfo.discountReason ?? 'Loyalty Credit'}: ${effectiveLabel} (Save ${savingsLabel})`}
+                    </div>
+                  )}
+
+                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 pt-0.5">
+                    {product.perks.map((perk) => (
+                      <li
+                        key={perk}
+                        className="text-[11px] text-stone-300 flex items-start gap-1.5 leading-snug"
+                      >
+                        <Check className="w-3 h-3 text-[#81b64c] shrink-0 mt-0.5" />
+                        <span>{perk}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isOwned}
+                  data-testid={`purchase-btn-${product.id}`}
+                  onClick={() => handlePurchaseSku(product.id)}
+                  className={`w-full min-h-[42px] px-4 py-2 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition ${
+                    isOwned
+                      ? 'bg-[#81b64c]/20 text-[#a3d160] border border-[#81b64c]/60 cursor-default'
+                      : accent === 'amber'
+                        ? 'bg-amber-400 hover:bg-amber-300 text-stone-950 cursor-pointer'
+                        : 'bg-[#81b64c] hover:bg-[#95bb4a] text-white cursor-pointer'
+                  }`}
+                >
+                  {isOwned ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Owned Forever ✓
+                    </>
+                  ) : liveCheckoutReady ? (
+                    <>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Unlock Forever ({effectiveLabel})
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Preview Unlock ({effectiveLabel})
+                    </>
+                  )}
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* 1-Tap Curated Style Packs (Live Preview + One-Time Pack Unlock $1.99-$2.49) */}
       <div
         data-testid="store-curated-sets"
         className="rc-card p-3.5 sm:p-4 space-y-2.5"
@@ -523,55 +771,91 @@ export function StoreView({
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
             <h3 className="text-xs sm:text-sm font-extrabold text-white">
-              1-Tap Curated Style Sets
+              1-Tap Curated Style Packs ($1.99–$2.49)
             </h3>
           </div>
           <span className="text-[11px] text-stone-400">
-            Tap any curated room to preview Pieces + Board + FX + 3D Scene together
+            Preview Pieces + Board + FX + 3D Scene together · Pack purchases credit toward Vault
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
           {CURATED_STYLE_SETS.map((set) => {
             const active = activeStyleSetId === set.id
+            const packPrice = getEffectivePriceCents(set.skuId, activeEntitlements)
+            const packOwned = packPrice.alreadyOwned
+            const packPriceLabel = formatUsdCents(packPrice.priceCents)
+
             return (
-              <button
+              <div
                 key={set.id}
-                type="button"
-                data-testid={`curated-set-${set.id}`}
-                onClick={() => handleApplyCuratedSet(set)}
-                className={`text-left rounded-xl p-2.5 border transition cursor-pointer flex items-center gap-2.5 ${
+                className={`rounded-xl p-2.5 border transition flex flex-col justify-between gap-2 ${
                   active
                     ? 'bg-[#81b64c]/18 border-[#81b64c] ring-1 ring-[#81b64c]/40'
-                    : 'bg-[#21201d] border-[#3d3b38] hover:border-stone-500 hover:bg-[#2a2825]'
+                    : 'bg-[#21201d] border-[#3d3b38] hover:border-stone-500'
                 }`}
               >
-                <div
-                  style={{
-                    background: `linear-gradient(135deg, ${set.swatchFrom} 0%, ${set.swatchTo} 100%)`,
-                    boxShadow: `inset 0 0 0 2px ${set.accentHex}88`,
-                  }}
-                  className="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center shadow-inner"
+                <button
+                  type="button"
+                  data-testid={`curated-set-${set.id}`}
+                  onClick={() => handleApplyCuratedSet(set)}
+                  className="text-left w-full flex items-center gap-2.5 cursor-pointer"
                 >
-                  <ChessPieceSvg
-                    piece="n"
-                    color="w"
-                    skinId={set.skinId}
-                    className="w-7 h-7"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-extrabold text-white truncate">
-                      {set.name}
-                    </span>
-                    {active && <Check className="w-3.5 h-3.5 text-[#a3d160] shrink-0" />}
+                  <div
+                    style={{
+                      background: `linear-gradient(135deg, ${set.swatchFrom} 0%, ${set.swatchTo} 100%)`,
+                      boxShadow: `inset 0 0 0 2px ${set.accentHex}88`,
+                    }}
+                    className="w-10 h-10 rounded-lg shrink-0 flex items-center justify-center shadow-inner"
+                  >
+                    <ChessPieceSvg
+                      piece="n"
+                      color="w"
+                      skinId={set.skinId}
+                      className="w-7 h-7"
+                    />
                   </div>
-                  <p className="text-[10px] text-stone-400 line-clamp-2 leading-snug mt-0.5">
-                    {set.tagline}
-                  </p>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-extrabold text-white truncate">
+                        {set.name}
+                      </span>
+                      {active && <Check className="w-3.5 h-3.5 text-[#a3d160] shrink-0" />}
+                    </div>
+                    <p className="text-[10px] text-stone-400 line-clamp-2 leading-snug mt-0.5">
+                      {set.tagline}
+                    </p>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-1.5 pt-1 border-t border-[#3d3b38]/60">
+                  <button
+                    type="button"
+                    onClick={() => handleApplyCuratedSet(set)}
+                    className="px-2.5 py-1.5 min-h-[34px] rounded-lg bg-[#302e2b] hover:bg-[#3d3b38] border border-[#4a4742] text-[11px] font-bold text-stone-200 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Eye className="w-3 h-3" />
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    disabled={packOwned}
+                    data-testid={`purchase-btn-${set.skuId}`}
+                    onClick={() => handlePurchaseSku(set.skuId)}
+                    className={`flex-1 px-2.5 py-1.5 min-h-[34px] rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 transition ${
+                      packOwned
+                        ? 'bg-[#81b64c]/20 text-[#a3d160] border border-[#81b64c]/50 cursor-default'
+                        : 'bg-amber-400/90 hover:bg-amber-300 text-stone-950 cursor-pointer'
+                    }`}
+                  >
+                    {packOwned
+                      ? 'Owned Forever ✓'
+                      : liveCheckoutReady
+                        ? `Unlock ${packPriceLabel}`
+                        : `Preview Unlock (${packPriceLabel})`}
+                  </button>
                 </div>
-              </button>
+              </div>
             )
           })}
         </div>

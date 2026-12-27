@@ -5,6 +5,7 @@ import {
   Cloud,
   CloudOff,
   Copy,
+  Crown,
   Database,
   ExternalLink,
   KeyRound,
@@ -167,7 +168,9 @@ service cloud.firestore {
         && request.resource.data.coins is int && request.resource.data.coins >= 0 && request.resource.data.coins <= 1000000
         && validCount(request.resource.data.mentorKarma)
         && request.resource.data.keys().size() <= 60
-        && (!('customBlueprints' in request.resource.data) || request.resource.data.customBlueprints.size() <= 50);
+        && (!('customBlueprints' in request.resource.data) || request.resource.data.customBlueprints.size() <= 50)
+        // Entitlements are granted strictly by server-side Paddle/Lemon Squeezy webhook Cloud Functions
+        && (!('entitlements' in request.resource.data) || (resource != null && request.resource.data.entitlements == resource.data.entitlements));
       allow delete: if isOwner(userId);
     }
 
@@ -781,6 +784,21 @@ export function AccountAndRankingView({
                 {isFirebaseCloud
                   ? `Firebase Cloud Connected (${activeProjectId})`
                   : 'Device Save · Studio League'}
+              </span>
+              <span
+                data-testid="club-membership-status-pill"
+                className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                  profile.entitlements?.hasClubPass
+                    ? 'bg-amber-500/18 text-amber-200 border-amber-400/50'
+                    : 'bg-[#21201d] text-stone-300 border-[#3d3b38]'
+                }`}
+              >
+                {profile.entitlements?.hasClubPass && (
+                  <Crown className="w-3 h-3 text-amber-300 shrink-0" />
+                )}
+                {profile.entitlements?.hasClubPass
+                  ? 'Re:Chess Club · Lifetime Member'
+                  : 'Free Edition — 100% Ad-Free'}
               </span>
             </div>
             <p className="text-xs text-stone-400">

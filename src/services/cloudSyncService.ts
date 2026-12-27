@@ -474,6 +474,11 @@ export function createBaseGuestProfile(
     maxFlowStreak: 0,
     solvedWithMoodCount: 0,
     zeroRewindThreeStarCount: 0,
+    entitlements: {
+      hasClubPass: false,
+      hasCosmeticsVault: false,
+      ownedPacks: [],
+    },
     ...overrides,
   }
 }

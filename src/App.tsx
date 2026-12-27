@@ -30,6 +30,7 @@ import { AmbientAtmosphereCanvas } from './components/AmbientAtmosphereCanvas'
 import { AudioMoodDrawer } from './components/AudioMoodDrawer'
 import { CosmeticsContext } from './components/CosmeticsContext'
 import { DailyQuestsCard } from './components/DailyQuestsCard'
+import { LegalModal, type LegalTab } from './components/LegalModal'
 import { MiniOnboardingBoard } from './components/MiniOnboardingBoard'
 import { ThemePicker } from './components/ThemePicker'
 import {
@@ -228,10 +229,12 @@ export function App() {
     setGhostOverlayDefault,
     setBoardViewMode,
     setUiTheme,
+    grantEntitlement,
   } = useProfileStore()
 
   const [activeTab, setActiveTab] = useState<AppTab>('hub')
   const [modesDrawerOpen, setModesDrawerOpen] = useState(false)
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab | null>(null)
   const [showIntroWidget, setShowIntroWidget] = useState<boolean>(
     () => !profile.hasCompletedIntroHook
   )
@@ -239,6 +242,13 @@ export function App() {
   const [incomingBlueprint, setIncomingBlueprint] = useState<CustomBlueprintItem | null>(
     null
   )
+
+  const hasClubPass = Boolean(profile.entitlements?.hasClubPass)
+  const openLegalModal = (tab: LegalTab) => {
+    soundEffects.playUiClick()
+    setModesDrawerOpen(false)
+    setLegalModalTab(tab)
+  }
 
   const soundMutedRef = useRef(profile.soundMuted)
   soundMutedRef.current = profile.soundMuted
@@ -467,9 +477,20 @@ export function App() {
             onClick={() => navigateTo('account')}
             className="w-full text-left rounded-lg bg-[#262421] hover:bg-[#302e2b] border border-[#3d3b38] p-2.5 space-y-1 transition cursor-pointer"
           >
-            <div className="flex items-center justify-between">
-              <span className="text-stone-400 truncate pr-1">{profile.displayName}</span>
-              <span className="font-mono font-extrabold tabular-nums text-[#a3d160]">
+            <div className="flex items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <span className="text-stone-400 truncate">{profile.displayName}</span>
+                {hasClubPass && (
+                  <span
+                    data-testid="sidebar-club-badge"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black tracking-wider shrink-0"
+                  >
+                    <Crown className="w-2.5 h-2.5" />
+                    CLUB
+                  </span>
+                )}
+              </span>
+              <span className="font-mono font-extrabold tabular-nums text-[#a3d160] shrink-0">
                 {profile.competitiveElo}
               </span>
             </div>
@@ -495,6 +516,35 @@ export function App() {
             </span>
             <span className="text-[#a3d160] uppercase">{profile.boardViewMode}</span>
           </button>
+
+          <div className="flex items-center justify-center gap-1.5 pt-0.5 text-[10px] text-stone-500">
+            <button
+              type="button"
+              data-testid="sidebar-legal-pledge"
+              onClick={() => openLegalModal('pledge')}
+              className="hover:text-stone-300 transition cursor-pointer"
+            >
+              Fair Play
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              data-testid="sidebar-legal-privacy"
+              onClick={() => openLegalModal('privacy')}
+              className="hover:text-stone-300 transition cursor-pointer"
+            >
+              Privacy
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              data-testid="sidebar-legal-terms"
+              onClick={() => openLegalModal('terms')}
+              className="hover:text-stone-300 transition cursor-pointer"
+            >
+              Terms
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -666,7 +716,18 @@ export function App() {
                         className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#81b64c]/15 border border-[#81b64c]/40 text-[#a3d160] text-xs font-bold"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
-                        {timeGreeting}, {profile.displayName}
+                        <span>
+                          {timeGreeting}, {profile.displayName}
+                        </span>
+                        {hasClubPass && (
+                          <span
+                            data-testid="home-club-badge"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-black tracking-wider"
+                          >
+                            <Crown className="w-2.5 h-2.5" />
+                            CLUB
+                          </span>
+                        )}
                       </div>
                       {equippedTitleLabel && (
                         <span
@@ -1057,6 +1118,8 @@ export function App() {
               onRecordPersonalBest={recordPersonalBest}
               onFlowStreak={recordFlowStreak}
               onNavigateTab={navigateTo}
+              hasClubPass={hasClubPass}
+              onOpenStore={() => navigateTo('store')}
             />
           )}
 
@@ -1166,6 +1229,7 @@ export function App() {
               onToggleGhostDefault={setGhostOverlayDefault}
               onTournamentWon={recordTournamentWin}
               onAwardRoundCoins={awardCoins}
+              hasClubPass={hasClubPass}
             />
           )}
 
@@ -1230,11 +1294,46 @@ export function App() {
               onBuyOrEquipVfx={unlockAndEquipVfx}
               onBuyOrEquipEnvironment={unlockAndEquipEnvironment}
               onChangeViewMode={setBoardViewMode}
+              entitlements={profile.entitlements}
+              onGrantEntitlement={grantEntitlement}
+              onOpenLegal={openLegalModal}
             />
           )}
             </Suspense>
           )}
           </CosmeticsContext.Provider>
+
+          <footer className="mt-8 pt-4 border-t border-[#302e2b]/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500">
+            <span>Re:Chess · 100% Free to Play · Zero Ads · Zero Subscriptions</span>
+            <div className="inline-flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="footer-legal-pledge"
+                onClick={() => openLegalModal('pledge')}
+                className="hover:text-stone-300 transition cursor-pointer"
+              >
+                Fair Play
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                data-testid="footer-legal-privacy"
+                onClick={() => openLegalModal('privacy')}
+                className="hover:text-stone-300 transition cursor-pointer"
+              >
+                Privacy
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                data-testid="footer-legal-terms"
+                onClick={() => openLegalModal('terms')}
+                className="hover:text-stone-300 transition cursor-pointer"
+              >
+                Terms
+              </button>
+            </div>
+          </footer>
         </main>
       </div>
 
@@ -1340,8 +1439,17 @@ export function App() {
                 <h2 className="text-sm font-extrabold text-white truncate">
                   All Studio Modes
                 </h2>
-                <p className="text-[11px] text-stone-400 truncate">
-                  {profile.displayName} · Story {storyElo} ({storyRank})
+                <p className="text-[11px] text-stone-400 truncate flex items-center gap-1.5">
+                  <span className="truncate">{profile.displayName}</span>
+                  {hasClubPass && (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black tracking-wider shrink-0">
+                      <Crown className="w-2.5 h-2.5" />
+                      CLUB
+                    </span>
+                  )}
+                  <span className="shrink-0">
+                    · Story {storyElo} ({storyRank})
+                  </span>
                 </p>
               </div>
               <button
@@ -1437,10 +1545,42 @@ export function App() {
                   </div>
                 </div>
               ))}
+
+              <div className="pt-2 border-t border-[#302e2b] flex items-center justify-center gap-2 text-[11px] text-stone-400">
+                <button
+                  type="button"
+                  onClick={() => openLegalModal('pledge')}
+                  className="hover:text-white transition"
+                >
+                  Fair Play
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => openLegalModal('privacy')}
+                  className="hover:text-white transition"
+                >
+                  Privacy
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => openLegalModal('terms')}
+                  className="hover:text-white transition"
+                >
+                  Terms
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
+
+      <LegalModal
+        isOpen={legalModalTab !== null}
+        initialTab={legalModalTab ?? 'pledge'}
+        onClose={() => setLegalModalTab(null)}
+      />
     </div>
   )
 }

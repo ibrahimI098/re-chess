@@ -130,6 +130,7 @@ interface TournamentRoyaleViewProps {
   onToggleGhostDefault: (val: boolean) => void
   onTournamentWon: (coinReward: number, karmaReward: number, eloGain: number) => void
   onAwardRoundCoins?: (amount: number) => void
+  hasClubPass?: boolean
 }
 
 interface Contender {
@@ -196,6 +197,7 @@ export function TournamentRoyaleView({
   onToggleGhostDefault,
   onTournamentWon,
   onAwardRoundCoins,
+  hasClubPass = false,
 }: TournamentRoyaleViewProps) {
   // Creator Config
   const [lobbySize, setLobbySize] = useState<16 | 30 | 32>(30)
@@ -492,18 +494,33 @@ export function TournamentRoyaleView({
     return (
       <div className="space-y-4">
         <div className="rc-card p-4 sm:p-5 space-y-4">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 shrink-0 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-300">
-              <Crown className="w-6 h-6" />
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-12 h-12 shrink-0 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                <Crown className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-lg font-extrabold text-white">
+                  Elimination Royale Tournaments (Up to 32 Players)
+                </h2>
+                <p className="text-xs text-stone-400">
+                  Survive multi-round cutoffs under the clock with zero hints — stay inside the Safe Zone until the Grand Final podium!
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h2 className="text-lg font-extrabold text-white">
-                Elimination Royale Tournaments (Up to 32 Players)
-              </h2>
-              <p className="text-xs text-stone-400">
-                Survive multi-round cutoffs under the clock with zero hints — stay inside the Safe Zone until the Grand Final podium!
-              </p>
-            </div>
+
+            {hasClubPass && (
+              <div
+                data-testid="royale-club-host-badge"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/45 text-amber-200 text-xs font-bold shrink-0"
+              >
+                <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Club Host Perks Active</span>
+                <span className="text-[10px] font-semibold text-amber-300/90 border-l border-amber-400/35 pl-2">
+                  32-Player Private Rooms · 2× Coins
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">

@@ -13,6 +13,7 @@ export type StampId =
   | 'week-of-calm'
   | 'grand-artisan'
   | 'custom-sculptor'
+  | 'club-founder'
 
 export type StampMotif =
   | 'compass'
@@ -233,6 +234,19 @@ export const ARCHITECT_STAMPS: StampDefinition[] = [
     evaluate: (p) => p.customBlueprints.length >= 1,
     getProgress: (p) => ({
       current: Math.min(1, p.customBlueprints.length),
+      target: 1,
+    }),
+  },
+  {
+    id: 'club-founder',
+    title: 'Club Architect',
+    requirement: 'Join Re:Chess Club (Lifetime Pass)',
+    flavor: 'Founding Club Member — keeping chess cozy, ad-free, and forever fair.',
+    inkHex: '#f59e0b',
+    motif: 'crown',
+    evaluate: (p) => p.entitlements?.hasClubPass === true,
+    getProgress: (p) => ({
+      current: p.entitlements?.hasClubPass ? 1 : 0,
       target: 1,
     }),
   },

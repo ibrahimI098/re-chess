@@ -44,6 +44,8 @@ export interface ShareCardParams {
   fileName?: string
   /** When falling back to clipboard, also trigger a PNG download if available */
   downloadPngFallback?: boolean
+  /** Club Pass perk: omit promotional URL footer and render a minimal clean edition mark */
+  noWatermark?: boolean
 }
 
 export interface ShareResult {
@@ -622,7 +624,7 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
     ctx.fillStyle = '#07140e'
     ctx.fillText(truncateText(ctx, deltaText, badgeW - 14), badgeX + badgeW / 2, pillY + pillH / 2 + 1)
 
-    // 7. Footer Watermark
+    // 7. Footer Watermark (or sleek minimal hairline mark for Club Pass Clean Edition)
     ctx.beginPath()
     ctx.moveTo(52, 822)
     ctx.lineTo(CARD_WIDTH - 52, 822)
@@ -630,19 +632,26 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)'
     ctx.stroke()
 
-    ctx.textAlign = 'left'
-    ctx.font = '800 16px Inter, system-ui, sans-serif'
-    ctx.fillStyle = '#6ee7b7'
-    ctx.fillText('Re:Chess', 52, 848)
+    if (params.noWatermark) {
+      ctx.textAlign = 'center'
+      ctx.font = '600 13px "JetBrains Mono", ui-monospace, monospace'
+      ctx.fillStyle = 'rgba(167, 243, 208, 0.58)'
+      ctx.fillText('Re:Chess Club · Clean Edition', CARD_WIDTH / 2, 848)
+    } else {
+      ctx.textAlign = 'left'
+      ctx.font = '800 16px Inter, system-ui, sans-serif'
+      ctx.fillStyle = '#6ee7b7'
+      ctx.fillText('Re:Chess', 52, 848)
 
-    ctx.font = '500 13px Inter, system-ui, sans-serif'
-    ctx.fillStyle = '#a8a29e'
-    ctx.fillText('Sculpt Chess Openings Backwards', 132, 848)
+      ctx.font = '500 13px Inter, system-ui, sans-serif'
+      ctx.fillStyle = '#a8a29e'
+      ctx.fillText('Sculpt Chess Openings Backwards', 132, 848)
 
-    ctx.textAlign = 'right'
-    ctx.font = '600 13px "JetBrains Mono", ui-monospace, monospace'
-    ctx.fillStyle = '#78716c'
-    ctx.fillText(truncateText(ctx, formatCompactHostUrl(url), 270), CARD_WIDTH - 52, 848)
+      ctx.textAlign = 'right'
+      ctx.font = '600 13px "JetBrains Mono", ui-monospace, monospace'
+      ctx.fillStyle = '#78716c'
+      ctx.fillText(truncateText(ctx, formatCompactHostUrl(url), 270), CARD_WIDTH - 52, 848)
+    }
 
     // Convert canvas to PNG Blob
     return await new Promise<Blob | null>((resolve) => {

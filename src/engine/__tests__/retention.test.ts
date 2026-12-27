@@ -185,8 +185,8 @@ describe('Personal Bests & Architect Stamps / Titles', () => {
     expect(isBetterPersonalBest(pb, 7, 4000)).toBe(false) // more moves loses
   })
 
-  it('defines 12 cozy stamps, evaluates unlock rules accurately, and resolves equipped titles', () => {
-    expect(ARCHITECT_STAMPS).toHaveLength(12)
+  it('defines 13 cozy stamps (12 gameplay + Founding Club), evaluates unlock rules accurately, and resolves equipped titles', () => {
+    expect(ARCHITECT_STAMPS).toHaveLength(13)
 
     const fresh = createBaseGuestProfile()
     expect(evaluateUnlockedStamps(fresh)).toEqual([])
@@ -472,7 +472,7 @@ describe('useProfileStore Retention Integration & Share Cards', () => {
 
     expect(host.textContent).toContain("Today's Gentle Quests")
     expect(host.textContent).toContain('Architect Passport')
-    expect(host.textContent).toContain('1 / 12 Stamps')
+    expect(host.textContent).toContain('1 / 13 Stamps')
 
     const claimBtn = host.querySelector('[data-testid="claim-quest-warmup_solve"]') as HTMLButtonElement
     expect(claimBtn).not.toBeNull()

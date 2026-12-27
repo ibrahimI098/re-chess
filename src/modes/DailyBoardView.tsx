@@ -4,7 +4,9 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Crown,
   Flame,
+  Lock,
   Map,
   Search,
   Shield,
@@ -51,6 +53,8 @@ interface DailyBoardViewProps {
   onRecordPersonalBest?: (key: string, moves: number, ms: number) => boolean
   onFlowStreak?: (streak: number) => void
   onNavigateTab?: (tab: AppTab) => void
+  hasClubPass?: boolean
+  onOpenStore?: () => void
 }
 
 type DailyTier = 'easy' | 'standard' | 'master'
@@ -93,12 +97,56 @@ const DAILY_TIERS: Array<{
   },
 ]
 
-function getLocalDateKey(): string {
-  const d = new Date()
+const MONTH_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+]
+
+function formatLocalDateKey(d: Date): string {
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
+}
+
+function getLocalDateKey(): string {
+  return formatLocalDateKey(new Date())
+}
+
+function getArchiveDates(todayStr: string): Array<{
+  dateStr: string
+  shortLabel: string
+  isToday: boolean
+}> {
+  const parts = todayStr.split('-').map(Number)
+  const base =
+    parts.length === 3 && parts.every((n) => Number.isFinite(n))
+      ? new Date(parts[0], parts[1] - 1, parts[2])
+      : new Date()
+  const out: Array<{ dateStr: string; shortLabel: string; isToday: boolean }> = []
+  for (let offset = 0; offset < 14; offset++) {
+    const d = new Date(base)
+    d.setDate(base.getDate() - offset)
+    const key = formatLocalDateKey(d)
+    const shortLabel =
+      offset === 0
+        ? 'Today'
+        : offset === 1
+          ? 'Yesterday'
+          : `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`
+    out.push({ dateStr: key, shortLabel, isToday: offset === 0 })
+  }
+  return out
 }
 
 function getResetClockState(): { dateStr: string; hoursLeft: string } {
@@ -131,11 +179,15 @@ export function DailyBoardView({
   onRecordPersonalBest,
   onFlowStreak,
   onNavigateTab,
+  hasClubPass = false,
+  onOpenStore,
 }: DailyBoardViewProps) {
   const [clock, setClock] = useState<{ dateStr: string; hoursLeft: string }>(() =>
     getResetClockState()
   )
   const [tier, setTier] = useState<DailyTier>('easy')
+  const [selectedArchiveDate, setSelectedArchiveDate] = useState<string | null>(null)
+  const [lockedArchivePromptDate, setLockedArchivePromptDate] = useState<string | null>(null)
   const [standings, setStandings] = useState<LeaderboardEntry[]>([])
   const [refreshNonce, setRefreshNonce] = useState(0)
   const [newPbKey, setNewPbKey] = useState<string | null>(null)
@@ -157,9 +209,23 @@ export function DailyBoardView({
   }, [])
 
   const { dateStr, hoursLeft } = clock
+  const archiveDates = useMemo(() => getArchiveDates(dateStr), [dateStr])
+  const activeDateStr = useMemo(() => {
+    if (!hasClubPass || !selectedArchiveDate) return dateStr
+    return archiveDates.some((d) => d.dateStr === selectedArchiveDate)
+      ? selectedArchiveDate
+      : dateStr
+  }, [hasClubPass, selectedArchiveDate, archiveDates, dateStr])
+  const isViewingArchive = activeDateStr !== dateStr
+
+  useEffect(() => {
+    if (hasClubPass) {
+      setLockedArchivePromptDate(null)
+    }
+  }, [hasClubPass])
 
   const tierCfg = DAILY_TIERS.find((t) => t.id === tier) ?? DAILY_TIERS[0]
-  const dailyKey = `${dateStr}-${tier}`
+  const dailyKey = `${activeDateStr}-${tier}`
   const isCompleted = completedDailyKeys.includes(dailyKey)
   const [wasCompletedBeforeSolve, setWasCompletedBeforeSolve] = useState<boolean>(
     () => completedDailyKeys.includes(`${getResetClockState().dateStr}-easy`)
@@ -169,12 +235,12 @@ export function DailyBoardView({
     setWasCompletedBeforeSolve(completedDailyKeys.includes(dailyKey))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dailyKey])
-  const solvedTodayCount = useMemo(
+  const solvedForDateCount = useMemo(
     () =>
-      DAILY_TIERS.filter((t) => completedDailyKeys.includes(`${dateStr}-${t.id}`)).length,
-    [completedDailyKeys, dateStr]
+      DAILY_TIERS.filter((t) => completedDailyKeys.includes(`${activeDateStr}-${t.id}`)).length,
+    [completedDailyKeys, activeDateStr]
   )
-  const isDailySweepComplete = solvedTodayCount === DAILY_TIERS.length
+  const isDailySweepComplete = solvedForDateCount === DAILY_TIERS.length
   const bestStreak = Math.max(dailyStreak, profile.bestDailyStreak ?? 0)
   const streakFreezes = profile.streakFreezes ?? 0
 
@@ -182,12 +248,12 @@ export function DailyBoardView({
     const currentIdx = DAILY_TIERS.findIndex((t) => t.id === tier)
     for (let offset = 1; offset < DAILY_TIERS.length; offset++) {
       const candidate = DAILY_TIERS[(currentIdx + offset) % DAILY_TIERS.length]
-      if (!completedDailyKeys.includes(`${dateStr}-${candidate.id}`)) {
+      if (!completedDailyKeys.includes(`${activeDateStr}-${candidate.id}`)) {
         return candidate
       }
     }
     return null
-  }, [tier, completedDailyKeys, dateStr])
+  }, [tier, completedDailyKeys, activeDateStr])
 
   useEffect(() => {
     let active = true
@@ -206,9 +272,9 @@ export function DailyBoardView({
         plyCount: tierCfg.ply,
         targetMode: tierCfg.mode,
         forgiving: tierCfg.forgiving,
-        subtitle: `${tierCfg.label} · ${dateStr} Daily Blueprint`,
+        subtitle: `${tierCfg.label} · ${activeDateStr}${isViewingArchive ? ' Archive' : ' Daily'} Blueprint`,
       }),
-    [dailyKey, tierCfg, dateStr]
+    [dailyKey, tierCfg, activeDateStr, isViewingArchive]
   )
 
   const leaderboardRows = useMemo(() => {
@@ -235,12 +301,23 @@ export function DailyBoardView({
             <Calendar className="w-4 h-4 text-amber-300 shrink-0" />
             <span className="text-sm font-extrabold text-white">Daily Blueprints</span>
             <span className="text-xs font-mono tabular-nums px-2 py-0.5 rounded bg-[#21201d] text-[#a3d160]">
-              {dateStr}
+              {activeDateStr}
+              {isViewingArchive ? ' · Archive' : ''}
             </span>
+            {hasClubPass && (
+              <span
+                data-testid="daily-club-2x-pill"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/45 text-amber-200 text-[11px] font-extrabold"
+              >
+                <Crown className="w-3 h-3 text-amber-300 shrink-0" />
+                Club 2× Coins
+              </span>
+            )}
 
             <div className="flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[#1d1c19] border border-[#3a3834] max-w-full">
               {DAILY_TIERS.map((t) => {
-                const done = completedDailyKeys.includes(`${dateStr}-${t.id}`)
+                const done = completedDailyKeys.includes(`${activeDateStr}-${t.id}`)
+                const displayReward = hasClubPass ? t.reward * 2 : t.reward
                 return (
                   <button
                     key={t.id}
@@ -256,7 +333,9 @@ export function DailyBoardView({
                     }`}
                   >
                     <span>{t.label}</span>
-                    <span className="text-[10px] font-mono tabular-nums opacity-80">+{t.reward}c</span>
+                    <span className="text-[10px] font-mono tabular-nums opacity-80">
+                      +{displayReward}c
+                    </span>
                     {done && <CheckCircle2 className="w-3.5 h-3.5 text-white shrink-0" />}
                   </button>
                 )
@@ -301,13 +380,13 @@ export function DailyBoardView({
             <Award className="w-4 h-4 text-amber-300 shrink-0" />
             <span className="font-extrabold text-stone-100">Daily 3-Stamp Passport</span>
             <span className="text-[11px] font-mono tabular-nums text-stone-400">
-              {solvedTodayCount}/3 stamped today
+              {solvedForDateCount}/3 stamped {isViewingArchive ? `for ${activeDateStr}` : 'today'}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {DAILY_TIERS.map((t) => {
-              const stamped = completedDailyKeys.includes(`${dateStr}-${t.id}`)
+              const stamped = completedDailyKeys.includes(`${activeDateStr}-${t.id}`)
               const isSelected = tier === t.id
               return (
                 <button
@@ -340,6 +419,120 @@ export function DailyBoardView({
               )
             })}
           </div>
+        </div>
+
+        {/* 14-Day Playable Daily Archive Picker */}
+        <div
+          data-testid="daily-archive-picker"
+          className="pt-2 border-t border-[#3d3b38]/75 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+              <span className="font-bold text-stone-200">14-Day Daily Archive</span>
+              <span className="text-[11px] text-stone-400">
+                {hasClubPass
+                  ? 'All 14 days unlocked with Re:Chess Club'
+                  : 'Today is free · Past 13 days with Club Pass'}
+              </span>
+            </div>
+            {isViewingArchive && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEffects.playUiClick()
+                  setSelectedArchiveDate(null)
+                }}
+                className="text-[11px] font-bold text-[#a3d160] hover:underline cursor-pointer"
+              >
+                Back to Today →
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {archiveDates.map((d) => {
+              const isSelected = activeDateStr === d.dateStr
+              const isLocked = !d.isToday && !hasClubPass
+              const stampsCount = DAILY_TIERS.filter((t) =>
+                completedDailyKeys.includes(`${d.dateStr}-${t.id}`)
+              ).length
+              return (
+                <button
+                  key={d.dateStr}
+                  type="button"
+                  data-testid={`daily-archive-day-${d.dateStr}`}
+                  onClick={() => {
+                    if (isLocked) {
+                      soundEffects.playUiClick()
+                      setLockedArchivePromptDate(d.dateStr)
+                      return
+                    }
+                    soundEffects.playUiClick()
+                    setLockedArchivePromptDate(null)
+                    setSelectedArchiveDate(d.isToday ? null : d.dateStr)
+                  }}
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#81b64c]/20 border-[#81b64c] text-[#a3d160]'
+                      : isLocked
+                        ? 'bg-[#1d1c19] border-[#34322e] text-stone-400 hover:border-amber-400/40 hover:text-amber-200'
+                        : 'bg-[#21201d] border-[#3d3b38] text-stone-300 hover:border-stone-500 hover:text-white'
+                  }`}
+                >
+                  {isLocked && <Lock className="w-3 h-3 text-amber-300/80 shrink-0" />}
+                  <span>{d.shortLabel}</span>
+                  {stampsCount > 0 && (
+                    <span className="text-[10px] font-mono tabular-nums text-[#a3d160]">
+                      {stampsCount}/3
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+
+          {lockedArchivePromptDate && !hasClubPass && (
+            <div
+              data-testid="daily-archive-club-upsell"
+              className="rounded-xl p-3 bg-amber-500/10 border border-amber-400/35 flex flex-wrap items-center justify-between gap-2.5"
+            >
+              <div className="flex items-start gap-2 text-xs min-w-0">
+                <Crown className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-bold text-amber-200">
+                    Daily Archive ({lockedArchivePromptDate})
+                  </div>
+                  <p className="text-stone-300 leading-snug">
+                    Daily Archive is part of the $4.99 Lifetime Club Pass — one-time, no subscription.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {onOpenStore && (
+                  <button
+                    type="button"
+                    data-testid="daily-archive-view-club-btn"
+                    onClick={() => {
+                      soundEffects.playUiClick()
+                      onOpenStore()
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-amber-400 hover:bg-amber-300 text-stone-950 text-xs font-extrabold transition cursor-pointer"
+                  >
+                    <Crown className="w-3.5 h-3.5" />
+                    View Club Pass
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLockedArchivePromptDate(null)}
+                  className="px-2.5 py-1.5 min-h-[36px] rounded-lg bg-[#21201d] hover:bg-[#302e2b] border border-[#3d3b38] text-[11px] font-bold text-stone-300 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -403,8 +596,10 @@ export function DailyBoardView({
         onChangeViewMode={onChangeViewMode}
         ghostOverlayDefault={ghostOverlayDefault}
         onToggleGhostDefault={onToggleGhostDefault}
-        coinReward={wasCompletedBeforeSolve ? 0 : tierCfg.reward}
-        modeLabel="Daily Board"
+        coinReward={
+          wasCompletedBeforeSolve ? 0 : hasClubPass ? tierCfg.reward * 2 : tierCfg.reward
+        }
+        modeLabel={isViewingArchive ? `Daily Archive · ${activeDateStr}` : 'Daily Board'}
         dailyStreak={dailyStreak}
         playerDisplayName={profile.displayName}
         architectTitle={architectTitle}
@@ -412,8 +607,12 @@ export function DailyBoardView({
         onFlowStreak={onFlowStreak}
         extraSolveBadge={
           wasCompletedBeforeSolve
-            ? 'Daily Tier Already Claimed Today ✓'
-            : 'Daily Streak Updated!'
+            ? isViewingArchive
+              ? 'Archive Tier Already Stamped ✓'
+              : 'Daily Tier Already Claimed Today ✓'
+            : isViewingArchive
+              ? 'Archive Blueprint Stamped!'
+              : 'Daily Streak Updated!'
         }
         showPlayNextButton={Boolean(nextUnsolvedTier)}
         onPlayNext={nextUnsolvedTier ? () => setTier(nextUnsolvedTier.id) : undefined}
@@ -445,7 +644,7 @@ export function DailyBoardView({
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2 text-sm font-bold text-white">
             <Trophy className="w-4 h-4 text-amber-400" />
-            Today&apos;s {tierCfg.label} Standings
+            {isViewingArchive ? `${activeDateStr}` : "Today's"} {tierCfg.label} Standings
           </div>
           <button
             type="button"
