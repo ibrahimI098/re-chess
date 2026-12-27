@@ -589,6 +589,7 @@ function hydrateProfile(rawInput: Partial<PlayerProfile> | null | undefined): Pl
     ambientMood: resolveValidAmbientMood(parsed.ambientMood),
     ambientVisualsEnabled: parsed.ambientVisualsEnabled !== false,
     hapticsEnabled: parsed.hapticsEnabled !== false,
+    premovesEnabled: parsed.premovesEnabled !== false,
     sfxVolume: clampUnitVolume(parsed.sfxVolume, DEFAULT_SFX_VOLUME),
     ambientVolume: clampUnitVolume(parsed.ambientVolume, DEFAULT_AMBIENT_VOLUME),
     autoMatchMood: Boolean(parsed.autoMatchMood ?? false),
@@ -1283,6 +1284,10 @@ export function useProfileStore() {
     setProfile((prev) => ({ ...prev, hapticsEnabled: next }))
   }, [])
 
+  const setPremovesEnabled = useCallback((enabled: boolean) => {
+    setProfile((prev) => ({ ...prev, premovesEnabled: Boolean(enabled) }))
+  }, [])
+
   const setSfxVolume = useCallback((vol: number) => {
     const clamped = clampUnitVolume(vol, DEFAULT_SFX_VOLUME)
     setProfile((prev) => ({ ...prev, sfxVolume: clamped }))
@@ -1509,6 +1514,7 @@ export function useProfileStore() {
     setAmbientMood,
     setAmbientVisualsEnabled,
     setHapticsEnabled,
+    setPremovesEnabled,
     setSfxVolume,
     setAmbientVolume,
     setAutoMatchMood,

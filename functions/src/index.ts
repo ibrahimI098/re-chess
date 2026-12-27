@@ -790,6 +790,7 @@ export const claimMatchReward = onCall(async (request) => {
       'movesSan must be a non-empty array of between 1 and 400 SAN moves.'
     )
   }
+  const movesSan: string[] = data.movesSan
 
   // Server-authoritative chess.js replay to verify every move is 100% legal
   let chess: Chess
@@ -799,8 +800,8 @@ export const claimMatchReward = onCall(async (request) => {
     throw new HttpsError('invalid-argument', 'Invalid startingFen supplied.')
   }
 
-  for (let i = 0; i < data.movesSan.length; i++) {
-    const san = data.movesSan[i]
+  for (let i = 0; i < movesSan.length; i++) {
+    const san = movesSan[i]
     if (typeof san !== 'string' || san.trim().length === 0 || san.length > 16) {
       throw new HttpsError('invalid-argument', `Malformed SAN move at ply ${i + 1}.`)
     }
@@ -821,7 +822,7 @@ export const claimMatchReward = onCall(async (request) => {
     typeof data.expectedTargetFen === 'string' &&
     data.expectedTargetFen.trim().length > 0 &&
     finalFen.split(' ')[0] === data.expectedTargetFen.trim().split(' ')[0]
-  const isCompleted = chess.isGameOver() || targetFenMatched || data.movesSan.length >= 2
+  const isCompleted = chess.isGameOver() || targetFenMatched || movesSan.length >= 2
 
   if (!isCompleted) {
     throw new HttpsError(
@@ -926,7 +927,7 @@ export const claimMatchReward = onCall(async (request) => {
       matchId,
       uid,
       mode: data.mode ?? 'puzzle',
-      plyCount: data.movesSan.length,
+      plyCount: movesSan.length,
       finalFen,
       baseRewardCoins: clampedBaseCoins,
       multiplier,

@@ -222,6 +222,7 @@ export function App() {
     setAmbientMood,
     setAmbientVisualsEnabled,
     setHapticsEnabled,
+    setPremovesEnabled,
     setSfxVolume,
     setAmbientVolume,
     setAutoMatchMood,
@@ -394,14 +395,25 @@ export function App() {
     }
   }
 
+  const premovesEnabled = profile.premovesEnabled !== false
+
   const cosmeticsContextValue = useMemo(
     () => ({
       environmentId: profile.equippedEnvironment,
       ambientMood: profile.ambientMood ?? 'off',
       ambientVisualsEnabled: profile.ambientVisualsEnabled ?? true,
       hasClubPass,
+      premovesEnabled,
+      onSetPremovesEnabled: setPremovesEnabled,
     }),
-    [profile.equippedEnvironment, profile.ambientMood, profile.ambientVisualsEnabled, hasClubPass]
+    [
+      profile.equippedEnvironment,
+      profile.ambientMood,
+      profile.ambientVisualsEnabled,
+      hasClubPass,
+      premovesEnabled,
+      setPremovesEnabled,
+    ]
   )
 
   useEffect(() => {
@@ -602,6 +614,7 @@ export function App() {
                 autoMatchMood={Boolean(profile.autoMatchMood)}
                 ambientVisualsEnabled={profile.ambientVisualsEnabled ?? true}
                 hapticsEnabled={profile.hapticsEnabled ?? true}
+                premovesEnabled={profile.premovesEnabled !== false}
                 onSelectMood={setAmbientMood}
                 onChangeSfxVolume={setSfxVolume}
                 onChangeAmbientVolume={setAmbientVolume}
@@ -609,6 +622,7 @@ export function App() {
                 onToggleAutoMatch={() => setAutoMatchMood(!profile.autoMatchMood)}
                 onToggleAmbientVisuals={setAmbientVisualsEnabled}
                 onToggleHaptics={setHapticsEnabled}
+                onTogglePremoves={setPremovesEnabled}
                 onApplyCozyPreset={handleApplyCozyPreset}
               />
 

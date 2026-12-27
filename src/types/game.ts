@@ -328,6 +328,7 @@ export interface PlayerProfile {
   ambientMood?: AmbientMoodId
   ambientVisualsEnabled?: boolean
   hapticsEnabled?: boolean
+  premovesEnabled?: boolean
   sfxVolume?: number
   ambientVolume?: number
   autoMatchMood?: boolean

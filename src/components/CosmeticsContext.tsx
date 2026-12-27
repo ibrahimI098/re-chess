@@ -6,6 +6,8 @@ export interface CosmeticsContextValue {
   ambientMood?: AmbientMoodId
   ambientVisualsEnabled?: boolean
   hasClubPass?: boolean
+  premovesEnabled?: boolean
+  onSetPremovesEnabled?: (enabled: boolean) => void
 }
 
 export const CosmeticsContext = createContext<CosmeticsContextValue>({
@@ -13,6 +15,7 @@ export const CosmeticsContext = createContext<CosmeticsContextValue>({
   ambientMood: 'off',
   ambientVisualsEnabled: true,
   hasClubPass: false,
+  premovesEnabled: true,
 })
 
 export function useCosmeticsEnvironment(): EnvironmentId {
@@ -29,4 +32,12 @@ export function useCosmeticsAmbientVisuals(): boolean {
 
 export function useHasClubPass(): boolean {
   return useContext(CosmeticsContext).hasClubPass ?? false
+}
+
+export function usePremovesEnabled(): boolean {
+  return useContext(CosmeticsContext).premovesEnabled ?? true
+}
+
+export function useSetPremovesEnabled(): ((enabled: boolean) => void) | undefined {
+  return useContext(CosmeticsContext).onSetPremovesEnabled
 }

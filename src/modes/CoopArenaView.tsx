@@ -20,11 +20,15 @@ import {
   Users,
   Wand2,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { CapturedPiecesStrip } from '../components/CapturedPiecesStrip'
 import { CharacterPortrait } from '../components/CharacterPortrait'
-import { ChessBoardView } from '../components/ChessBoardView'
+import {
+  ChessBoardView,
+  type LastMoveAnnotation,
+  type PremoveEntry,
+} from '../components/ChessBoardView'
 import { ViewModeToggle } from '../components/ViewModeToggle'
 import {
   getCharacter,
@@ -134,6 +138,8 @@ export function CoopArenaView({
   const [fenHistory, setFenHistory] = useState<string[]>(() => [new Chess().fen()])
   const [sanHistory, setSanHistory] = useState<string[]>([])
   const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null)
+  const [lastMoveAnnotation, setLastMoveAnnotation] = useState<LastMoveAnnotation | null>(null)
+  const [premoveQueue, setPremoveQueue] = useState<PremoveEntry[]>([])
   const [selectedPiece, setSelectedPiece] = useState<PieceSymbol | null>(null)
   const [mentorPing, setMentorPing] = useState<MentorPing | null>(null)
   const [chatLog, setChatLog] = useState<Array<{ sender: string; text: string }>>([])
@@ -153,10 +159,46 @@ export function CoopArenaView({
   const [myRoomSide, setMyRoomSide] = useState<Color>('w')
 
   const aiTimerRef = useRef<number | null>(null)
+  const premoveTimerRef = useRef<number | null>(null)
   const mentorPingRef = useRef<MentorPing | null>(null)
   const solvedRef = useRef(false)
   const deadEndRef = useRef<string | null>(null)
   const coopRole = getCoopRoleForElo(profile.competitiveElo)
+
+  const cancelPremovesAndTimer = useCallback(() => {
+    if (premoveTimerRef.current !== null) {
+      window.clearTimeout(premoveTimerRef.current)
+      premoveTimerRef.current = null
+    }
+    setPremoveQueue((prev) => (prev.length === 0 ? prev : []))
+  }, [])
+
+  const handleQueuePremove = useCallback(
+    (from: Square, to: Square, promotion?: PieceSymbol) => {
+      setPremoveQueue((prev) =>
+        prev.length >= 5 ? prev : [...prev, { from, to, promotion }]
+      )
+    },
+    []
+  )
+
+  const handleClearPremoves = useCallback(() => {
+    cancelPremovesAndTimer()
+  }, [cancelPremovesAndTimer])
+
+  const buildCoopMoveAnnotation = (
+    square: Square,
+    beforeMatchedCount: number,
+    afterMatchedCount: number
+  ): LastMoveAnnotation => {
+    if (afterMatchedCount > beforeMatchedCount) {
+      return { square, badge: '!!', color: '#14b8a6' }
+    }
+    if (afterMatchedCount < beforeMatchedCount) {
+      return { square, badge: '?!', color: '#f59e0b' }
+    }
+    return { square, badge: '✓', color: '#22c55e' }
+  }
 
   const activePartnerId: CharacterId | null =
     partnerMode === 'learner-ai' ? 'gm-mark' : partnerMode === 'mentor-ai' ? 'sam' : null
@@ -198,12 +240,15 @@ export function CoopArenaView({
     [chess, puzzle]
   )
 
-  const mySide: Color = partnerMode === 'room' ? myRoomSide : 'w'
+  const resolvedRoomSide: Color =
+    roomState?.players[profile.uid]?.side ?? myRoomSide
+  const mySide: Color = partnerMode === 'room' ? resolvedRoomSide : 'w'
   const partnerSide: Color = mySide === 'w' ? 'b' : 'w'
   const isSilentHard = activeDifficulty === 'hard'
   const canUsePracticeHelper = !isSilentHard && partnerMode !== 'room'
   const canRewind = partnerMode !== 'room' && sanHistory.length > 0 && !solved
   const isBoardHalted = solved || Boolean(deadEndReason)
+  const isLivePlayable = !isBoardHalted && !chess.isGameOver()
 
   const partnerSkinId: PieceSkinId = useMemo(() => {
     if (partnerMode === 'room' && roomState) {
@@ -228,6 +273,8 @@ export function CoopArenaView({
 
   useEffect(() => {
     return () => {
+      if (aiTimerRef.current !== null) window.clearTimeout(aiTimerRef.current)
+      if (premoveTimerRef.current !== null) window.clearTimeout(premoveTimerRef.current)
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
     }
   }, [])
@@ -259,6 +306,7 @@ export function CoopArenaView({
   const resetCoopBoard = (playClickSound = false) => {
     clearConfetti()
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current)
+    cancelPremovesAndTimer()
     if (playClickSound) soundEffects.playUiClick()
     const startFen = new Chess().fen()
     solvedRef.current = false
@@ -268,6 +316,7 @@ export function CoopArenaView({
     setFenHistory([startFen])
     setSanHistory([])
     setLastMove(null)
+    setLastMoveAnnotation(null)
     setSelectedPiece(null)
     setMentorPing(null)
     setSolved(false)
@@ -341,10 +390,12 @@ export function CoopArenaView({
         }
         setFen(syncedChess.fen())
         if (nextSanList.length === 0) {
+          cancelPremovesAndTimer()
           solvedRef.current = false
           deadEndRef.current = null
           setFenHistory([syncedChess.fen()])
           setLastMove(null)
+          setLastMoveAnnotation(null)
           setSelectedPiece(null)
           setSolved(false)
           setDeadEndReason(null)
@@ -358,9 +409,29 @@ export function CoopArenaView({
             puzzle.targetMode,
             puzzle.targetSpecs
           )
+          const verboseMoves = syncedChess.history({ verbose: true })
+          if (verboseMoves.length > 0) {
+            const lastVerbose = verboseMoves[verboseMoves.length - 1]
+            const prevSynced = buildCoopChess(nextSanList.slice(0, -1))
+            const prevSyncedEval = evaluateTargetMatch(
+              prevSynced,
+              puzzle.targetFen,
+              puzzle.targetMode,
+              puzzle.targetSpecs
+            )
+            setLastMove({ from: lastVerbose.from, to: lastVerbose.to })
+            setLastMoveAnnotation(
+              buildCoopMoveAnnotation(
+                lastVerbose.to,
+                prevSyncedEval.matchedCount,
+                syncedEval.matchedCount
+              )
+            )
+          }
           if (syncedEval.isComplete && !solvedRef.current) {
             solvedRef.current = true
             deadEndRef.current = null
+            cancelPremovesAndTimer()
             setSolved(true)
             setDeadEndReason(null)
             soundEffects.playVictory()
@@ -371,6 +442,7 @@ export function CoopArenaView({
             const dead = detectDeadEnd(syncedChess)
             if (dead && !deadEndRef.current) {
               deadEndRef.current = dead
+              cancelPremovesAndTimer()
               setDeadEndReason(dead)
               setSynergyCombo(0)
               soundEffects.playDefeat()
@@ -398,6 +470,12 @@ export function CoopArenaView({
   const applySharedMove = (from: Square, to: Square, promotion?: PieceSymbol) => {
     if (solvedRef.current || deadEndRef.current || solved || deadEndReason) return
     const next = buildCoopChess(sanHistory, fen)
+    const beforeEval = evaluateTargetMatch(
+      next,
+      puzzle.targetFen,
+      puzzle.targetMode,
+      puzzle.targetSpecs
+    )
     let moved = null
     try {
       moved = next.move({ from, to, promotion })
@@ -427,12 +505,20 @@ export function CoopArenaView({
     if (ev.isComplete) {
       solvedRef.current = true
       deadEndRef.current = null
+      cancelPremovesAndTimer()
     }
+
+    const moveAnnotation = buildCoopMoveAnnotation(
+      moved.to,
+      beforeEval.matchedCount,
+      ev.matchedCount
+    )
 
     setFen(nextFen)
     setFenHistory((prev) => [...prev, nextFen])
     setSanHistory(nextSan)
     setLastMove({ from: moved.from, to: moved.to })
+    setLastMoveAnnotation(moveAnnotation)
     mentorPingRef.current = nextPing
     setMentorPing(nextPing)
     setNudge(null)
@@ -446,7 +532,7 @@ export function CoopArenaView({
       }))
     }
 
-    const targetLockedIn = ev.matchedCount > matchEval.matchedCount
+    const targetLockedIn = ev.matchedCount > beforeEval.matchedCount
 
     // Team Synergy Combo climbs whenever White & Black lock targets cleanly together (with a 1-move setup bridge)
     let nextSynergy = synergyCombo
@@ -480,6 +566,7 @@ export function CoopArenaView({
     const dead = detectDeadEnd(next)
     if (dead) {
       deadEndRef.current = dead
+      cancelPremovesAndTimer()
       setDeadEndReason(dead)
       setSynergyCombo(0)
       if (activePartner) {
@@ -533,9 +620,86 @@ export function CoopArenaView({
     }
   }
 
+  const handleLocalPlayerMove = (
+    from: Square,
+    to: Square,
+    promotion?: PieceSymbol
+  ) => {
+    if (solvedRef.current || deadEndRef.current || solved || deadEndReason) return
+    const current = buildCoopChess(sanHistory, fen)
+    if (current.turn() !== mySide || current.isGameOver()) return
+    applySharedMove(from, to, promotion)
+  }
+
+  const localPlayerMoveRef = useRef(handleLocalPlayerMove)
+  localPlayerMoveRef.current = handleLocalPlayerMove
+
+  const runNextPremoveRef = useRef<() => void>(() => {})
+  runNextPremoveRef.current = () => {
+    premoveTimerRef.current = null
+    if (solvedRef.current || deadEndRef.current || solved || deadEndReason) return
+    const nextPremove = premoveQueue[0]
+    if (!nextPremove) return
+    const probe = buildCoopChess(sanHistory, fen)
+    if (probe.turn() !== mySide || probe.isGameOver()) return
+
+    const pieceAtFrom = probe.get(nextPremove.from)
+    const resolvedPromotion: PieceSymbol | undefined =
+      nextPremove.promotion ??
+      (pieceAtFrom?.type === 'p' &&
+      (nextPremove.to[1] === '8' || nextPremove.to[1] === '1')
+        ? 'q'
+        : undefined)
+
+    let validMove: Move | null = null
+    try {
+      validMove = probe.move({
+        from: nextPremove.from,
+        to: nextPremove.to,
+        promotion: resolvedPromotion,
+      })
+    } catch {
+      validMove = null
+    }
+
+    if (!validMove) {
+      setPremoveQueue([])
+      soundEffects.playBlocked()
+      setNudge(
+        'Your queued premove was no longer legal after your partner’s move — premoves cleared.'
+      )
+      return
+    }
+
+    setPremoveQueue((prev) => prev.slice(1))
+    localPlayerMoveRef.current(
+      nextPremove.from,
+      nextPremove.to,
+      validMove.promotion
+    )
+  }
+
+  useEffect(() => {
+    if (solvedRef.current || deadEndRef.current || solved || deadEndReason) return
+    if (premoveQueue.length === 0) return
+    if (chess.turn() !== mySide || chess.isGameOver()) return
+
+    premoveTimerRef.current = window.setTimeout(() => {
+      runNextPremoveRef.current()
+    }, 35)
+
+    return () => {
+      if (premoveTimerRef.current !== null) {
+        window.clearTimeout(premoveTimerRef.current)
+        premoveTimerRef.current = null
+      }
+    }
+  }, [fen, premoveQueue, mySide, solved, deadEndReason, chess])
+
   const handleRewindStep = () => {
     if (!canRewind) return
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current)
+    cancelPremovesAndTimer()
     soundEffects.playUiClick()
 
     // Step back cleanly to your own turn (2 moves if partner already replied, else 1 move)
@@ -549,6 +713,7 @@ export function CoopArenaView({
     setFenHistory(nextFenHistory.length > 0 ? nextFenHistory : [restoredFen])
     setSanHistory(nextSan)
     setLastMove(null)
+    setLastMoveAnnotation(null)
     setDeadEndReason(null)
     setMentorPing(null)
     setSynergyCombo(0)
@@ -693,6 +858,9 @@ export function CoopArenaView({
   const handlePlaytestStep = () => {
     if (solved || deadEndReason || !canUsePracticeHelper) return
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current)
+    if (chess.turn() === mySide) {
+      cancelPremovesAndTimer()
+    }
     const best = getNextGuidedHint(chess, puzzle, sanHistory)
     if (best && !best.recommendRewind) {
       applySharedMove(best.from, best.to, best.promotion)
@@ -778,10 +946,12 @@ export function CoopArenaView({
 
   const handleNewCoopBlueprint = async () => {
     clearConfetti()
+    cancelPremovesAndTimer()
     soundEffects.playUiClick()
     const nextIdx = seedIndex + 1
     setSeedIndex(nextIdx)
     setSelectedPiece(null)
+    setLastMoveAnnotation(null)
     if (partnerMode === 'room' && roomState) {
       const startFen = new Chess().fen()
       const nextSeed = `coop-${nextIdx}-${Date.now()}`
@@ -814,6 +984,7 @@ export function CoopArenaView({
   }
 
   const handleCreateCoopRoom = async () => {
+    cancelPremovesAndTimer()
     soundEffects.playUiClick()
     const startFen = new Chess().fen()
     const created = await createMultiplayerRoom({
@@ -853,6 +1024,7 @@ export function CoopArenaView({
     setSolved(false)
     setDeadEndReason(null)
     setLastMove(null)
+    setLastMoveAnnotation(null)
     setSynergyCombo(0)
     movesSinceLockRef.current = 0
   }
@@ -870,6 +1042,7 @@ export function CoopArenaView({
       setNudge(`No active 2P Co-op room found for "${joinCodeInput.trim().toUpperCase()}".`)
       return
     }
+    cancelPremovesAndTimer()
     soundEffects.playUiClick()
     solvedRef.current = false
     deadEndRef.current = null
@@ -885,6 +1058,7 @@ export function CoopArenaView({
     setSolved(false)
     setDeadEndReason(null)
     setLastMove(null)
+    setLastMoveAnnotation(null)
     setSynergyCombo(0)
     movesSinceLockRef.current = 0
   }
@@ -1305,7 +1479,7 @@ export function CoopArenaView({
 
           <ChessBoardView
             chess={chess}
-            interactive={!isBoardHalted && chess.turn() === mySide}
+            interactive={isLivePlayable}
             orientation={mySide}
             skinId={skinId}
             whiteSkinId={coopWhiteSkin}
@@ -1323,9 +1497,14 @@ export function CoopArenaView({
                 : null
             }
             lastMove={lastMove}
+            lastMoveAnnotation={lastMoveAnnotation}
             flowStreak={synergyCombo}
+            premoves={premoveQueue}
+            premoveColor={isLivePlayable ? mySide : null}
+            onQueuePremove={handleQueuePremove}
+            onClearPremoves={handleClearPremoves}
             onSelectPiece={(p) => setSelectedPiece(p)}
-            onAttemptMove={(from, to, promo) => applySharedMove(from, to, promo)}
+            onAttemptMove={(from, to, promo) => localPlayerMoveRef.current(from, to, promo)}
             onNudge={(msg) => setNudge(msg)}
             sizeClass={boardSizeClass}
           />

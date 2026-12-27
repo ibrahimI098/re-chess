@@ -112,165 +112,212 @@ function formatEloSourceLabel(source: EloSource): string {
 }
 
 const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
+    // -------------------------------------------------------------------------
+    // Shared Security Helpers
+    // -------------------------------------------------------------------------
     function isSignedIn() {
       return request.auth != null;
     }
-    function isOwner(uid) {
-      return isSignedIn() && request.auth.uid == uid;
-    }
-    function validName(s) {
-      return s is string && s.size() >= 1 && s.size() <= 40;
-    }
-    function validElo(n) {
-      return n is int && n >= 400 && n <= 3000;
-    }
-    function validCount(n) {
-      return n is int && n >= 0 && n <= 100000;
-    }
-    function validEloSource(s) {
-      return s in ['uncalibrated', 'placement-test', 'chess.com', 'lichess'];
-    }
-    function validRoomCode(code) {
-      return code.matches('^RC-[A-Z2-9]{4,8}$');
-    }
-    function validRoomShape(data, code) {
-      return data.keys().hasOnly([
-          'roomCode', 'mode', 'seed', 'plyCount', 'targetMode',
-          'raceRule', 'coopDifficulty', 'sharedFen', 'sharedSanHistory',
-          'mentorPing', 'chatMessages', 'players', 'updatedAt'
-        ])
-        && data.roomCode == code
-        && data.mode in ['race', 'coop', 'royale']
-        && data.seed is string && data.seed.size() >= 1 && data.seed.size() <= 80
-        && data.plyCount is int && data.plyCount >= 1 && data.plyCount <= 60
-        && data.targetMode in ['lit-cells', 'spotlight', 'full-board']
-        && data.players is map && data.players.size() >= 1
-        && ((data.mode == 'royale' && data.players.size() <= 32) || data.players.size() <= 2)
-        && data.updatedAt is int
-        && (!('sharedFen' in data) || (data.sharedFen is string && data.sharedFen.size() <= 120))
-        && (!('sharedSanHistory' in data) || (data.sharedSanHistory is list && data.sharedSanHistory.size() <= 200))
-        && (!('chatMessages' in data) || (
-          data.chatMessages is list && data.chatMessages.size() <= 50
-          && (data.coopDifficulty != 'hard' || data.chatMessages.size() == 0)
-        ))
-        && (!('mentorPing' in data) || data.mentorPing == null || data.coopDifficulty != 'hard');
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
     }
 
-    match /users/{userId} {
-      allow read: if isOwner(userId);
-      allow create, update: if isOwner(userId)
-        && request.resource.data.uid == userId
-        && validName(request.resource.data.displayName)
-        && validElo(request.resource.data.competitiveElo)
-        && validEloSource(request.resource.data.eloSource)
-        && request.resource.data.coins is int && request.resource.data.coins >= 0 && request.resource.data.coins <= 1000000
-        && validCount(request.resource.data.mentorKarma)
-        && request.resource.data.keys().size() <= 60
-        && (!('customBlueprints' in request.resource.data) || request.resource.data.customBlueprints.size() <= 50)
-        // Entitlements are granted strictly by server-side Paddle/Lemon Squeezy webhook Cloud Functions
-        && (!('entitlements' in request.resource.data) || (resource != null && request.resource.data.entitlements == resource.data.entitlements));
-      allow delete: if isOwner(userId);
+    function isValidElo(value) {
+      return value is number && value >= 100 && value <= 3500;
     }
 
-    match /leaderboard_elo/{userId} {
-      allow read: if true;
-      allow create, update: if isOwner(userId)
-        && request.resource.data.keys().hasOnly([
-          'uid', 'displayName', 'elo', 'eloSource', 'puzzlesSolved', 'sabotageWins', 'mentorKarma'
-        ])
-        && request.resource.data.uid == userId
-        && validName(request.resource.data.displayName)
-        && validElo(request.resource.data.elo)
-        && validEloSource(request.resource.data.eloSource)
-        && validCount(request.resource.data.puzzlesSolved)
-        && validCount(request.resource.data.sabotageWins)
-        && validCount(request.resource.data.mentorKarma);
-      allow delete: if isOwner(userId);
+    function isNonNegativeNumber(value) {
+      return value is number && value >= 0;
     }
 
-    match /daily_scores/{dailyKey}/entries/{userId} {
-      allow read: if true;
-      allow create, update: if isOwner(userId)
-        && dailyKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}-(easy|standard|master)$')
-        && request.resource.data.keys().hasOnly([
-          'uid', 'displayName', 'elo', 'eloSource', 'puzzlesSolved',
-          'sabotageWins', 'mentorKarma', 'moves', 'elapsedMs'
-        ])
-        && request.resource.data.uid == userId
-        && validName(request.resource.data.displayName)
-        && validElo(request.resource.data.elo)
-        && validEloSource(request.resource.data.eloSource)
-        && validCount(request.resource.data.puzzlesSolved)
-        && validCount(request.resource.data.sabotageWins)
-        && validCount(request.resource.data.mentorKarma)
-        && request.resource.data.moves is int && request.resource.data.moves >= 1 && request.resource.data.moves <= 200
-        && request.resource.data.elapsedMs is int && request.resource.data.elapsedMs >= 200 && request.resource.data.elapsedMs <= 86400000;
-      allow delete: if isOwner(userId);
+    function isValidRoomId(roomId) {
+      return roomId is string
+        && roomId.size() >= 4
+        && roomId.size() <= 12
+        && roomId.matches('^[A-Za-z0-9_-]{4,12}$');
     }
 
-    match /claimed_chess_accounts/{claimKey} {
-      allow get: if true;
-      allow list: if false;
-      allow create: if isSignedIn()
-        && request.resource.data.keys().hasOnly([
-          'claimKey', 'platform', 'username', 'ownerUid',
-          'ownerDisplayName', 'rating', 'verificationMethod', 'claimedAt'
-        ])
-        && request.resource.data.ownerUid == request.auth.uid
-        && request.resource.data.platform in ['chess.com', 'lichess']
-        && request.resource.data.username is string
-        && request.resource.data.username.matches('^[A-Za-z0-9_-]{2,30}$')
-        && claimKey == request.resource.data.platform + ':' + request.resource.data.username.lower()
-        && request.resource.data.claimKey == claimKey
-        && validName(request.resource.data.ownerDisplayName)
-        && request.resource.data.rating is int && request.resource.data.rating >= 100 && request.resource.data.rating <= 3500
-        && request.resource.data.verificationMethod in ['chesscom-profile-code', 'lichess-oauth', 'lichess-profile-code']
-        && request.resource.data.claimedAt is string && request.resource.data.claimedAt.size() <= 40;
-      allow update: if isSignedIn()
-        && resource.data.ownerUid == request.auth.uid
-        && request.resource.data.ownerUid == request.auth.uid
-        && request.resource.data.claimKey == resource.data.claimKey
-        && request.resource.data.platform == resource.data.platform
-        && request.resource.data.username == resource.data.username
-        && request.resource.data.keys().hasOnly([
-          'claimKey', 'platform', 'username', 'ownerUid',
-          'ownerDisplayName', 'rating', 'verificationMethod', 'claimedAt'
-        ])
-        && validName(request.resource.data.ownerDisplayName)
-        && request.resource.data.rating is int && request.resource.data.rating >= 100 && request.resource.data.rating <= 3500
-        && request.resource.data.verificationMethod in ['chesscom-profile-code', 'lichess-oauth', 'lichess-profile-code']
-        && request.resource.data.claimedAt is string && request.resource.data.claimedAt.size() <= 40;
-      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    // Protected server-authoritative fields that clients may NEVER write.
+    // Only Firebase Admin SDK / Cloud Functions can mutate these fields.
+    function writesProtectedUserFieldOnCreate() {
+      return request.resource.data.keys().hasAny([
+        'entitlements',
+        'verifiedPurchases',
+        'serverWallet',
+        'antiCheatFlags'
+      ]);
     }
 
-    match /rooms/{roomCode} {
-      allow get: if isSignedIn() && validRoomCode(roomCode);
-      allow list: if false;
-      allow create: if isSignedIn()
-        && validRoomCode(roomCode)
-        && validRoomShape(request.resource.data, roomCode)
-        && request.resource.data.players.keys().hasOnly([request.auth.uid])
-        && request.resource.data.players[request.auth.uid].uid == request.auth.uid;
-      allow update: if isSignedIn()
-        && validRoomCode(roomCode)
-        && validRoomShape(request.resource.data, roomCode)
-        && request.resource.data.roomCode == resource.data.roomCode
-        && request.resource.data.mode == resource.data.mode
-        && (!('coopDifficulty' in resource.data) || request.resource.data.coopDifficulty == resource.data.coopDifficulty)
-        && (
-          (request.auth.uid in resource.data.players.keys())
-          || (
-            resource.data.players.size() < 2
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['players', 'updatedAt'])
-            && request.resource.data.players.diff(resource.data.players).affectedKeys().hasOnly([request.auth.uid])
-            && request.resource.data.players[request.auth.uid].uid == request.auth.uid
+    function writesProtectedUserFieldOnUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'entitlements',
+        'verifiedPurchases',
+        'serverWallet',
+        'antiCheatFlags'
+      ]);
+    }
+
+    // Enforce bounded Blueprint Coins on client-sync writes:
+    // - Allows legitimate offline-to-cloud sign-in migrations (<= 25,000 coins)
+    // - Caps single client sync deltas (<= 5,000) while blocking infinite-coin cheats
+    // - Authoritative server balance always lives in Admin-only \`serverWallet\`
+    function hasValidCoinsOnCreate() {
+      return !('coins' in request.resource.data)
+        || (
+          request.resource.data.coins is number
+          && request.resource.data.coins >= 0
+          && request.resource.data.coins <= 25000
+        );
+    }
+
+    function hasValidCoinsOnUpdate() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['coins'])
+        || (
+          request.resource.data.coins is number
+          && request.resource.data.coins >= 0
+          && request.resource.data.coins <= 1000000
+          && (
+            !('coins' in resource.data)
+              ? request.resource.data.coins <= 25000
+              : (request.resource.data.coins - resource.data.coins) <= 5000
           )
         );
+    }
+
+    function hasValidUserElo() {
+      return !('competitiveElo' in request.resource.data)
+        || isValidElo(request.resource.data.competitiveElo);
+    }
+
+    function isValidLeaderboardPayload(userId) {
+      return request.resource.data.uid == userId
+        && isValidElo(request.resource.data.elo)
+        && (!('puzzlesSolved' in request.resource.data) || isNonNegativeNumber(request.resource.data.puzzlesSolved))
+        && (!('sabotageWins' in request.resource.data) || isNonNegativeNumber(request.resource.data.sabotageWins))
+        && (!('mentorKarma' in request.resource.data) || isNonNegativeNumber(request.resource.data.mentorKarma));
+    }
+
+    // -------------------------------------------------------------------------
+    // Users Collection (Owner-only, server-authoritative entitlements & wallet)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && !writesProtectedUserFieldOnCreate()
+        && hasValidCoinsOnCreate()
+        && hasValidUserElo();
+      allow update: if isOwner(userId)
+        && !writesProtectedUserFieldOnUpdate()
+        && hasValidCoinsOnUpdate()
+        && hasValidUserElo();
       allow delete: if false;
     }
 
+    // -------------------------------------------------------------------------
+    // Leaderboards (Authenticated read, owner-only bounded write)
+    // -------------------------------------------------------------------------
+    match /leaderboard/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(userId) && isValidLeaderboardPayload(userId);
+      allow delete: if false;
+    }
+
+    match /leaderboard_elo/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(userId) && isValidLeaderboardPayload(userId);
+      allow delete: if false;
+    }
+
+    match /daily_scores/{dailyKey}/entries/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(userId)
+        && isValidLeaderboardPayload(userId)
+        && request.resource.data.moves is number
+        && request.resource.data.moves >= 1
+        && request.resource.data.elapsedMs is number
+        && request.resource.data.elapsedMs >= 0;
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Exclusive Verified Chess.com / Lichess Account Claims
+    // -------------------------------------------------------------------------
+    match /claimed_chess_accounts/{claimKey} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == request.auth.uid;
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Multiplayer Rooms (Authenticated, valid code length, anti-hijack slots)
+    // -------------------------------------------------------------------------
+    match /rooms/{roomId} {
+      allow read: if isSignedIn() && isValidRoomId(roomId);
+
+      allow create: if isSignedIn()
+        && isValidRoomId(roomId)
+        && (!('hostUid' in request.resource.data) || request.resource.data.hostUid == request.auth.uid)
+        && (!('guestUid' in request.resource.data) || request.resource.data.guestUid == null);
+
+      allow update: if isSignedIn()
+        && isValidRoomId(roomId)
+        // Host slot cannot be hijacked once occupied
+        && (
+          !('hostUid' in resource.data)
+          || resource.data.hostUid == null
+          || request.resource.data.hostUid == resource.data.hostUid
+        )
+        // Guest slot cannot be overwritten once occupied by another user
+        && (
+          !('guestUid' in resource.data)
+          || resource.data.guestUid == null
+          || request.resource.data.guestUid == resource.data.guestUid
+        )
+        // Only the authenticated user themselves can claim an empty guest slot
+        && (
+          !('guestUid' in request.resource.data)
+          || request.resource.data.guestUid == null
+          || (('guestUid' in resource.data) && resource.data.guestUid == request.resource.data.guestUid)
+          || (
+            request.resource.data.guestUid == request.auth.uid
+            && (!('hostUid' in resource.data) || resource.data.hostUid != request.auth.uid)
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidRoomId(roomId)
+        && ('hostUid' in resource.data)
+        && resource.data.hostUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Server-Only Idempotency Ledgers (Admin SDK ONLY)
+    // -------------------------------------------------------------------------
+    match /processedTransactions/{txId} {
+      allow read, write: if false;
+    }
+
+    match /processedMatches/{matchId} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Match Submissions (Authenticated create-only, immutable audit trail)
+    // -------------------------------------------------------------------------
+    match /matchSubmissions/{submissionId} {
+      allow read: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Default deny for any undeclared collection
     match /{document=**} {
       allow read, write: if false;
     }

@@ -5,6 +5,7 @@ import {
   CloudRain,
   Coffee,
   Droplets,
+  FastForward,
   Flame,
   Headphones,
   Moon,
@@ -48,6 +49,8 @@ export interface AudioMoodDrawerProps {
   onToggleAmbientVisuals?: (enabled: boolean) => void
   hapticsEnabled?: boolean
   onToggleHaptics?: (enabled: boolean) => void
+  premovesEnabled?: boolean
+  onTogglePremoves?: (enabled: boolean) => void
   onApplyCozyPreset?: (preset: CozyPreset) => void
 }
 
@@ -92,6 +95,8 @@ export function AudioMoodDrawer({
   onToggleAmbientVisuals,
   hapticsEnabled = true,
   onToggleHaptics,
+  premovesEnabled = true,
+  onTogglePremoves,
   onApplyCozyPreset,
 }: AudioMoodDrawerProps) {
   const [open, setOpen] = useState(false)
@@ -606,6 +611,40 @@ export function AudioMoodDrawer({
                     </button>
                   </div>
                 )}
+
+                {/* Premoves (Queue Ahead) toggle */}
+                <div className="pt-2 border-t border-[#3d3b38] flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-stone-200">
+                      <FastForward className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>Premoves (Queue Ahead)</span>
+                    </div>
+                    <p className="text-[10px] text-stone-400 leading-snug mt-0.5">
+                      Queue moves during opponent turns (also toggleable below any board)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Toggle Premoves (Queue Ahead)"
+                    aria-pressed={premovesEnabled}
+                    data-testid="drawer-premove-toggle"
+                    onClick={() => {
+                      soundEffects.playUiClick()
+                      onTogglePremoves?.(!premovesEnabled)
+                    }}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition ${
+                      premovesEnabled
+                        ? 'bg-[#81b64c] border-[#81b64c]'
+                        : 'bg-[#302e2b] border-[#4a4742]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition ${
+                        premovesEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
 
               {/* 12 Free Atmospheres Grouped by Category */}

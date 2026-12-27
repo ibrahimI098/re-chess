@@ -1,4 +1,4 @@
-import { Chess, type Color, type PieceSymbol, type Square } from 'chess.js'
+import { Chess, type Color, type Move, type PieceSymbol, type Square } from 'chess.js'
 import { fireConfetti, clearConfetti } from '../utils/celebration'
 import {
   AlertTriangle,
@@ -18,11 +18,15 @@ import {
   Users,
   Wand2,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { CapturedPiecesStrip } from '../components/CapturedPiecesStrip'
 import { CharacterPortrait } from '../components/CharacterPortrait'
-import { ChessBoardView } from '../components/ChessBoardView'
+import {
+  ChessBoardView,
+  type LastMoveAnnotation,
+  type PremoveEntry,
+} from '../components/ChessBoardView'
 import { ChessPieceSvg } from '../components/pieces/ChessPieceSvg'
 import { ViewModeToggle } from '../components/ViewModeToggle'
 import { PIECE_SKINS } from '../config/cosmetics'
@@ -169,6 +173,8 @@ export function SabotageArenaView({
   const [fen, setFen] = useState<string>(() => new Chess().fen())
   const [turnCount, setTurnCount] = useState(0)
   const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null)
+  const [lastMoveAnnotation, setLastMoveAnnotation] = useState<LastMoveAnnotation | null>(null)
+  const [premoveQueue, setPremoveQueue] = useState<PremoveEntry[]>([])
   const [selectedPiece, setSelectedPiece] = useState<PieceSymbol | null>(null)
   const [nudge, setNudge] = useState<string | null>(
     'You play White at the bottom. Build your pattern while disrupting your rival’s squares!'
@@ -195,6 +201,28 @@ export function SabotageArenaView({
   const settledRef = useRef(false)
   const botTimerRef = useRef<number | null>(null)
   const clashTimerRef = useRef<number | null>(null)
+  const premoveTimerRef = useRef<number | null>(null)
+
+  const cancelPremovesAndTimer = useCallback(() => {
+    if (premoveTimerRef.current !== null) {
+      window.clearTimeout(premoveTimerRef.current)
+      premoveTimerRef.current = null
+    }
+    setPremoveQueue((prev) => (prev.length === 0 ? prev : []))
+  }, [])
+
+  const handleQueuePremove = useCallback(
+    (from: Square, to: Square, promotion?: PieceSymbol) => {
+      setPremoveQueue((prev) =>
+        prev.length >= 5 ? prev : [...prev, { from, to, promotion }]
+      )
+    },
+    []
+  )
+
+  const handleClearPremoves = useCallback(() => {
+    cancelPremovesAndTimer()
+  }, [cancelPremovesAndTimer])
 
   const buildChessWithHistory = (startFen: string, sans: string[]): Chess => {
     const c = new Chess(startFen)
@@ -222,6 +250,7 @@ export function SabotageArenaView({
     return () => {
       if (botTimerRef.current) window.clearTimeout(botTimerRef.current)
       if (clashTimerRef.current) window.clearTimeout(clashTimerRef.current)
+      if (premoveTimerRef.current !== null) window.clearTimeout(premoveTimerRef.current)
     }
   }, [])
 
@@ -229,6 +258,7 @@ export function SabotageArenaView({
     clearConfetti()
     if (botTimerRef.current) window.clearTimeout(botTimerRef.current)
     if (clashTimerRef.current) window.clearTimeout(clashTimerRef.current)
+    cancelPremovesAndTimer()
     settledRef.current = false
     const fresh = generateSymmetricSabotageTargets(`sab-${nextSeed}`, mode)
     const freshChess = new Chess()
@@ -238,6 +268,7 @@ export function SabotageArenaView({
     setFen(freshFen)
     setTurnCount(0)
     setLastMove(null)
+    setLastMoveAnnotation(null)
     setSelectedPiece(null)
     setHintSquares(null)
     setOutcome(null)
@@ -262,6 +293,8 @@ export function SabotageArenaView({
   }, [seedCounter, targetMode])
 
   const chess = useMemo(() => buildChessWithHistory(baseFen, sanHistory), [baseFen, sanHistory])
+  const playerSide: Color | null = opponentType === 'bot' ? 'w' : null
+  const isMatchLive = !outcome?.ended && !chess.isGameOver()
 
   const combinedSpecs = useMemo(
     () => [...whiteState.targetSpecs, ...blackState.targetSpecs],
@@ -286,6 +319,7 @@ export function SabotageArenaView({
   const handleSelectOpponentType = (nextType: 'bot' | 'hotseat') => {
     if (nextType === opponentType) return
     soundEffects.playUiClick()
+    cancelPremovesAndTimer()
     if (nextType === 'bot' && opponentType === 'hotseat' && turnCount > 0) {
       setUsedAssist(true)
     }
@@ -386,6 +420,29 @@ export function SabotageArenaView({
     nextWhite = recalculateSidePoints(baseChess, nextWhite, targetMode)
     nextBlack = recalculateSidePoints(baseChess, nextBlack, targetMode)
 
+    const moverColor: Color = moved.color
+    const prevMover = moverColor === 'w' ? prevWhite : prevBlack
+    const nextMover = moverColor === 'w' ? nextWhite : nextBlack
+    const prevRival = moverColor === 'w' ? prevBlack : prevWhite
+    const nextRival = moverColor === 'w' ? nextBlack : nextWhite
+    const moverRerolled = nextMover.rerollCount > prevMover.rerollCount
+    const rivalRerolled = nextRival.rerollCount > prevRival.rerollCount
+    const moverLockedTarget = !moverRerolled && nextMover.matchedCount > prevMover.matchedCount
+    const moverLostTarget = !moverRerolled && nextMover.matchedCount < prevMover.matchedCount
+    const isTargetCapture =
+      Boolean(moved.captured) &&
+      (prevMover.targetSpecs.some((s) => s.square === moved.to) ||
+        nextMover.targetSpecs.some((s) => s.square === moved.to) ||
+        prevRival.targetSpecs.some((s) => s.square === moved.to) ||
+        rivalRerolled)
+
+    const moveAnnotation: LastMoveAnnotation =
+      !moverRerolled && (moverLockedTarget || isTargetCapture)
+        ? { square: moved.to, badge: '!!', color: '#14b8a6' }
+        : moverRerolled || moverLostTarget
+          ? { square: moved.to, badge: '?!', color: '#f59e0b' }
+          : { square: moved.to, badge: '✓', color: '#22c55e' }
+
     const whiteLockedNew = newLogs.length === 0 && nextWhite.matchedCount > prevWhite.matchedCount
     const blackLockedNew = newLogs.length === 0 && nextBlack.matchedCount > prevBlack.matchedCount
     const targetLockedIn = whiteLockedNew || blackLockedNew
@@ -407,6 +464,7 @@ export function SabotageArenaView({
     setFen(baseChess.fen())
     setTurnCount(nextTurnCount)
     setLastMove({ from: moved.from, to: moved.to })
+    setLastMoveAnnotation(moveAnnotation)
     setHintSquares(null)
     setWhiteState(nextWhite)
     setBlackState(nextBlack)
@@ -428,6 +486,7 @@ export function SabotageArenaView({
 
     if (matchRes.ended) {
       settledRef.current = true
+      cancelPremovesAndTimer()
       setOutcome(matchRes)
       const effectiveUsedAssist = assistUsedOverride ?? usedAssist
       const rankedVictoryEligible = opponentType === 'bot' && !effectiveUsedAssist
@@ -504,6 +563,83 @@ export function SabotageArenaView({
     }
   }
 
+  const handlePlayerAttemptMove = (
+    from: Square,
+    to: Square,
+    promotion?: PieceSymbol
+  ) => {
+    if (outcome?.ended || settledRef.current) return
+    const liveChess = buildChessWithHistory(baseFen, sanHistory)
+    if (liveChess.isGameOver()) return
+    if (playerSide && liveChess.turn() !== playerSide) return
+    applyMoveAndEvaluate(from, to, promotion)
+  }
+
+  const playerMoveHandlerRef = useRef(handlePlayerAttemptMove)
+  playerMoveHandlerRef.current = handlePlayerAttemptMove
+
+  const runNextPremoveRef = useRef<() => void>(() => {})
+  runNextPremoveRef.current = () => {
+    premoveTimerRef.current = null
+    if (!playerSide || outcome?.ended || settledRef.current) return
+    const nextPremove = premoveQueue[0]
+    if (!nextPremove) return
+    const probe = buildChessWithHistory(baseFen, sanHistory)
+    if (probe.turn() !== playerSide || probe.isGameOver()) return
+
+    const pieceAtFrom = probe.get(nextPremove.from)
+    const resolvedPromotion: PieceSymbol | undefined =
+      nextPremove.promotion ??
+      (pieceAtFrom?.type === 'p' &&
+      (nextPremove.to[1] === '8' || nextPremove.to[1] === '1')
+        ? 'q'
+        : undefined)
+
+    let validMove: Move | null = null
+    try {
+      validMove = probe.move({
+        from: nextPremove.from,
+        to: nextPremove.to,
+        promotion: resolvedPromotion,
+      })
+    } catch {
+      validMove = null
+    }
+
+    if (!validMove) {
+      setPremoveQueue([])
+      soundEffects.playBlocked()
+      setNudge(
+        'Your queued premove was no longer legal after your rival’s move — premoves cleared.'
+      )
+      return
+    }
+
+    setPremoveQueue((prev) => prev.slice(1))
+    playerMoveHandlerRef.current(
+      nextPremove.from,
+      nextPremove.to,
+      validMove.promotion
+    )
+  }
+
+  useEffect(() => {
+    if (!playerSide || outcome?.ended || settledRef.current) return
+    if (premoveQueue.length === 0) return
+    if (chess.turn() !== playerSide || chess.isGameOver()) return
+
+    premoveTimerRef.current = window.setTimeout(() => {
+      runNextPremoveRef.current()
+    }, 35)
+
+    return () => {
+      if (premoveTimerRef.current !== null) {
+        window.clearTimeout(premoveTimerRef.current)
+        premoveTimerRef.current = null
+      }
+    }
+  }, [fen, premoveQueue, playerSide, outcome, chess])
+
   useEffect(() => {
     if (outcome?.ended || opponentType !== 'bot' || chess.turn() !== 'b') return
     botTimerRef.current = window.setTimeout(() => {
@@ -520,6 +656,9 @@ export function SabotageArenaView({
 
   const handlePlayOneSmartMove = () => {
     if (outcome?.ended) return
+    if (playerSide && chess.turn() === playerSide) {
+      cancelPremovesAndTimer()
+    }
     setUsedAssist(true)
     const activeState = chess.turn() === 'w' ? whiteState : blackState
     const otherState = chess.turn() === 'w' ? blackState : whiteState
@@ -540,6 +679,7 @@ export function SabotageArenaView({
 
   const handleSimulateObstructionReroll = () => {
     if (botTimerRef.current) window.clearTimeout(botTimerRef.current)
+    cancelPremovesAndTimer()
     soundEffects.playUiClick()
     setUsedAssist(true)
     const demoFen = '4k3/2q5/8/8/2B5/8/8/4K1N1 b - - 0 1'
@@ -569,6 +709,7 @@ export function SabotageArenaView({
 
   const handleLoadCheckmatePointsTest = () => {
     if (botTimerRef.current) window.clearTimeout(botTimerRef.current)
+    cancelPremovesAndTimer()
     soundEffects.playUiClick()
     setUsedAssist(true)
     settledRef.current = false
@@ -607,6 +748,7 @@ export function SabotageArenaView({
     setBlackState(bState)
     setOutcome(null)
     setLastMove(null)
+    setLastMoveAnnotation(null)
     setClashBanner(null)
     setHintSquares({ from: 'd8', to: 'h4' })
     setObstructionLogs([
@@ -1105,9 +1247,7 @@ export function SabotageArenaView({
 
           <ChessBoardView
             chess={chess}
-            interactive={
-              !outcome?.ended && (opponentType === 'hotseat' || chess.turn() === 'w')
-            }
+            interactive={isMatchLive}
             orientation={sabotageOrientation}
             skinId={skinId}
             whiteSkinId={skinId}
@@ -1121,9 +1261,14 @@ export function SabotageArenaView({
             matchedSquares={combinedMatchedSquares}
             hintSquares={hintSquares}
             lastMove={lastMove}
+            lastMoveAnnotation={lastMoveAnnotation}
             flowStreak={whiteFlowStreak}
+            premoves={premoveQueue}
+            premoveColor={isMatchLive ? playerSide : null}
+            onQueuePremove={handleQueuePremove}
+            onClearPremoves={handleClearPremoves}
             onSelectPiece={(p) => setSelectedPiece(p)}
-            onAttemptMove={(from, to, promo) => applyMoveAndEvaluate(from, to, promo)}
+            onAttemptMove={(from, to, promo) => playerMoveHandlerRef.current(from, to, promo)}
             onNudge={(msg) => setNudge(msg)}
             sizeClass={boardSizeClass}
           />

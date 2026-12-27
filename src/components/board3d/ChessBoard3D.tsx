@@ -1,9 +1,10 @@
 import type { Color, PieceSymbol, Square } from 'chess.js'
 import { Compass, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { soundEffects } from '../../audio/soundEffects'
 import {
   getBoardTheme,
   getEnvironment,
@@ -14,11 +15,19 @@ import {
   MOVE_INDICATOR_PALETTE,
   relativeLuminance,
 } from '../../utils/boardContrast'
-import { ChessBoardView, type ChessBoardViewProps } from '../ChessBoardView'
+import {
+  ChessBoardView,
+  MAX_PREMOVES,
+  computeVirtualPremoveBoard,
+  getPremoveTargets,
+  type ChessBoardViewProps,
+} from '../ChessBoardView'
 import {
   useCosmeticsAmbientMood,
   useCosmeticsAmbientVisuals,
   useCosmeticsEnvironment,
+  usePremovesEnabled,
+  useSetPremovesEnabled,
 } from '../CosmeticsContext'
 import { PromotionPicker } from '../PromotionPicker'
 import { useBoardInteraction } from '../useBoardInteraction'
@@ -103,6 +112,25 @@ interface MoodParticlesHandle {
   baseOpacity: number
 }
 
+interface PremoveOverlayAssets {
+  planeGeo: THREE.PlaneGeometry
+  outerFrameRingGeo: THREE.RingGeometry
+  innerFrameRingGeo: THREE.RingGeometry
+  selectedRingGeo: THREE.RingGeometry
+  targetOuterRingGeo: THREE.RingGeometry
+  targetBorderRingGeo: THREE.RingGeometry
+  targetCoreDiscGeo: THREE.CircleGeometry
+  fromFillMat: THREE.MeshBasicMaterial
+  fromRingMat: THREE.MeshBasicMaterial
+  toFillMat: THREE.MeshBasicMaterial
+  toRingMat: THREE.MeshBasicMaterial
+  selectedFillMat: THREE.MeshBasicMaterial
+  selectedRingMat: THREE.MeshBasicMaterial
+  darkOutlineMat: THREE.MeshBasicMaterial
+  targetBorderMat: THREE.MeshBasicMaterial
+  targetCoreMat: THREE.MeshBasicMaterial
+}
+
 interface SceneHandles {
   renderer: THREE.WebGLRenderer
   scene: THREE.Scene
@@ -136,6 +164,7 @@ interface SceneHandles {
   overlaysGroup: THREE.Group
   effectsGroup: THREE.Group
   hoverMesh: THREE.Mesh
+  premoveAssets: PremoveOverlayAssets
   skinMaterials: SkinMaterials
   envIntensity: number
   tweens: ActiveTween[]
@@ -482,10 +511,10 @@ function disposeGroupContents(group: THREE.Group) {
     child.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh
-        if (!mesh.userData.sharedPieceGeo) {
+        if (!mesh.userData.sharedPieceGeo && !mesh.userData.sharedOverlayGeo) {
           mesh.geometry.dispose()
         }
-        if (!mesh.userData.sharedSkinMat) {
+        if (!mesh.userData.sharedSkinMat && !mesh.userData.sharedOverlayMat) {
           if (Array.isArray(mesh.material)) {
             for (const m of mesh.material) m.dispose()
           } else {
@@ -640,6 +669,8 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
   const contextEnvId = useCosmeticsEnvironment()
   const activeAmbientMood = useCosmeticsAmbientMood()
   const ambientVisualsEnabled = useCosmeticsAmbientVisuals()
+  const contextPremovesEnabled = usePremovesEnabled()
+  const contextSetPremoves = useSetPremovesEnabled()
   const {
     chess,
     interactive = true,
@@ -661,7 +692,31 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     onAttemptMove,
     onNudge,
     sizeClass = 'w-full max-w-[460px]',
+    premoves = [],
+    premoveColor = null,
+    onQueuePremove,
+    onClearPremoves,
+    lastMoveAnnotation = null,
   } = props
+
+  const [localPremovesEnabled, setLocalPremovesEnabled] = useState(true)
+  const premovesEnabled = contextSetPremoves
+    ? contextPremovesEnabled
+    : localPremovesEnabled
+  const canConfigurePremoves = Boolean(
+    interactive && premoveColor && onQueuePremove
+  )
+
+  const fen = chess.fen()
+  const turn: Color = chess.turn()
+  const inCheck = chess.inCheck()
+  const isPremoveMode = Boolean(
+    premovesEnabled &&
+      interactive &&
+      premoveColor &&
+      turn !== premoveColor &&
+      onQueuePremove
+  )
 
   const resolvedWhiteSkin = whiteSkinId ?? skinId
   const resolvedBlackSkin = blackSkinId ?? skinId
@@ -695,12 +750,12 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
   )
   const prevMatchedRef = useRef<Set<Square>>(new Set(matchedSquares))
   const prevAnimatedMoveSigRef = useRef<string>(
-    lastMove ? `${chess.fen()}|${lastMove.from}|${lastMove.to}` : ''
+    lastMove ? `${fen}|${lastMove.from}|${lastMove.to}` : ''
   )
 
   const interaction = useBoardInteraction({
     chess,
-    interactive,
+    interactive: interactive && !isPremoveMode,
     onSelectPiece,
     onAttemptMove,
     onNudge,
@@ -713,6 +768,110 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     finishPromotion,
     clearSelection,
   } = interaction
+
+  // Premove selection state & virtual board tracking during opponent's turn
+  const [premoveSelectedSq, setPremoveSelectedSq] = useState<Square | null>(null)
+  const virtualBoard = useMemo(
+    () => (isPremoveMode ? computeVirtualPremoveBoard(chess, premoves) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isPremoveMode, fen, premoves]
+  )
+  const premoveTargets = useMemo(() => {
+    if (!isPremoveMode || !premoveSelectedSq || !virtualBoard) {
+      return new Set<Square>()
+    }
+    const vPiece = virtualBoard.get(premoveSelectedSq)
+    if (!vPiece || vPiece.color !== premoveColor) return new Set<Square>()
+    return getPremoveTargets(premoveSelectedSq, vPiece.type, vPiece.color)
+  }, [isPremoveMode, premoveSelectedSq, virtualBoard, premoveColor])
+
+  const handleTogglePremoves = useCallback(() => {
+    const next = !premovesEnabled
+    soundEffects.playUiClick()
+    if (!next) {
+      setPremoveSelectedSq(null)
+      onClearPremoves?.()
+    }
+    if (contextSetPremoves) {
+      contextSetPremoves(next)
+    } else {
+      setLocalPremovesEnabled(next)
+    }
+  }, [premovesEnabled, contextSetPremoves, onClearPremoves])
+
+  useEffect(() => {
+    setPremoveSelectedSq(null)
+  }, [fen])
+
+  useEffect(() => {
+    if (!isPremoveMode || !interactive) {
+      setPremoveSelectedSq(null)
+    }
+  }, [isPremoveMode, interactive])
+
+  useEffect(() => {
+    if (!premovesEnabled) {
+      setPremoveSelectedSq(null)
+      if (premoves.length > 0) {
+        onClearPremoves?.()
+      }
+    }
+  }, [premovesEnabled, premoves.length, onClearPremoves])
+
+  const prevPremovesLenRef = useRef(premoves.length)
+  useEffect(() => {
+    if (prevPremovesLenRef.current > 0 && premoves.length === 0) {
+      setPremoveSelectedSq(null)
+    }
+    prevPremovesLenRef.current = premoves.length
+  }, [premoves.length])
+
+  // Escape key clears queued premoves or active premove selection in 3D mode
+  useEffect(() => {
+    if (webglUnsupported) return
+    if (premoves.length === 0 && premoveSelectedSq === null) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      e.preventDefault()
+      setPremoveSelectedSq(null)
+      soundEffects.playUiClick()
+      onClearPremoves?.()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [webglUnsupported, premoves.length, premoveSelectedSq, onClearPremoves])
+
+  const handleBoardSquareClick = (sq: Square) => {
+    if (!interactive) return
+    if (isPremoveMode && virtualBoard && premoveColor) {
+      if (premoveSelectedSq && premoveTargets.has(sq)) {
+        if (premoves.length < MAX_PREMOVES) {
+          const moving = virtualBoard.get(premoveSelectedSq)
+          const promotion: PieceSymbol | undefined =
+            moving?.type === 'p' && (sq[1] === '8' || sq[1] === '1')
+              ? 'q'
+              : undefined
+          onQueuePremove?.(premoveSelectedSq, sq, promotion)
+          soundEffects.playSelect()
+        }
+        setPremoveSelectedSq(null)
+        return
+      }
+      const vPiece = virtualBoard.get(sq)
+      if (vPiece && vPiece.color === premoveColor) {
+        if (premoveSelectedSq === sq) {
+          setPremoveSelectedSq(null)
+        } else if (premoves.length < MAX_PREMOVES) {
+          setPremoveSelectedSq(sq)
+          soundEffects.playSelect()
+        }
+        return
+      }
+      setPremoveSelectedSq(null)
+      return
+    }
+    handleSquareClick(sq)
+  }
 
   const [dismissedPromotion, setDismissedPromotion] = useState<{
     from: Square
@@ -735,21 +894,43 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       ? pendingPromotion
       : null
 
-  const handleClickRef = useRef(handleSquareClick)
-  handleClickRef.current = handleSquareClick
+  const activeSelectedSquare = isPremoveMode ? premoveSelectedSq : selectedSquare
+  const activeInteractiveColor: Color | null = !interactive
+    ? null
+    : isPremoveMode
+      ? premoves.length < MAX_PREMOVES
+        ? premoveColor
+        : null
+      : turn
+
+  const handleClickRef = useRef(handleBoardSquareClick)
+  handleClickRef.current = handleBoardSquareClick
   const orientationRef = useRef<Color>(orientation)
   orientationRef.current = orientation
-  const selectedSquareRef = useRef<Square | null>(selectedSquare)
-  selectedSquareRef.current = selectedSquare
+  const selectedSquareRef = useRef<Square | null>(activeSelectedSquare)
+  selectedSquareRef.current = activeSelectedSquare
+  const isPremoveModeRef = useRef<boolean>(isPremoveMode)
+  isPremoveModeRef.current = isPremoveMode
   const interactiveRef = useRef<boolean>(interactive)
   interactiveRef.current = interactive
-  const turnRef = useRef<Color>(chess.turn())
-  turnRef.current = chess.turn()
+  const interactiveColorRef = useRef<Color | null>(activeInteractiveColor)
+  interactiveColorRef.current = activeInteractiveColor
   const pieceOwnersRef = useRef<Map<Square, Color>>(new Map())
 
-  const fen = chess.fen()
-  const turn: Color = chess.turn()
-  const inCheck = chess.inCheck()
+  useEffect(() => {
+    const owners = new Map<Square, Color>()
+    if (isPremoveMode && virtualBoard) {
+      for (const [sq, val] of virtualBoard.entries()) {
+        owners.set(sq, val.color)
+      }
+    } else {
+      const snap = createBoardSnapshot(chess)
+      for (const [sq, val] of snap.entries()) {
+        owners.set(sq, val.color)
+      }
+    }
+    pieceOwnersRef.current = owners
+  }, [fen, isPremoveMode, virtualBoard, chess])
 
   // Mount Three.js WebGL scene once
   useEffect(() => {
@@ -1028,6 +1209,91 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     instanceGeos.push(pieceHaloGeo)
     instanceMats.push(pieceHaloMat)
 
+    // Shared zero-leak 3D premove crimson-rose overlay geometries & materials
+    const premoveAssets: PremoveOverlayAssets = {
+      planeGeo: new THREE.PlaneGeometry(0.95, 0.95),
+      outerFrameRingGeo: new THREE.RingGeometry(0.436, 0.476, 32),
+      innerFrameRingGeo: new THREE.RingGeometry(0.398, 0.438, 32),
+      selectedRingGeo: new THREE.RingGeometry(0.392, 0.44, 32),
+      targetOuterRingGeo: new THREE.RingGeometry(0.158, 0.198, 28),
+      targetBorderRingGeo: new THREE.RingGeometry(0.124, 0.16, 28),
+      targetCoreDiscGeo: new THREE.CircleGeometry(0.126, 28),
+      fromFillMat: new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#f43f5e'),
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+      }),
+      fromRingMat: new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#fb7185'),
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      }),
+      toFillMat: new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#e11d48'),
+        transparent: true,
+        opacity: 0.46,
+        depthWrite: false,
+      }),
+      toRingMat: new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#fda4af'),
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+      }),
+      selectedFillMat: new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#f43f5e'),
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+      }),
+      selectedRingMat: new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#fecdd3'),
+        transparent: true,
+        opacity: 0.98,
+        depthWrite: false,
+      }),
+      darkOutlineMat: new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#09090b'),
+        transparent: true,
+        opacity: 0.82,
+        depthWrite: false,
+      }),
+      targetBorderMat: new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#ffe4e6'),
+        transparent: true,
+        opacity: 0.94,
+        depthWrite: false,
+      }),
+      targetCoreMat: new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#fb7185'),
+        transparent: true,
+        opacity: 0.86,
+        depthWrite: false,
+      }),
+    }
+    instanceGeos.push(
+      premoveAssets.planeGeo,
+      premoveAssets.outerFrameRingGeo,
+      premoveAssets.innerFrameRingGeo,
+      premoveAssets.selectedRingGeo,
+      premoveAssets.targetOuterRingGeo,
+      premoveAssets.targetBorderRingGeo,
+      premoveAssets.targetCoreDiscGeo
+    )
+    instanceMats.push(
+      premoveAssets.fromFillMat,
+      premoveAssets.fromRingMat,
+      premoveAssets.toFillMat,
+      premoveAssets.toRingMat,
+      premoveAssets.selectedFillMat,
+      premoveAssets.selectedRingMat,
+      premoveAssets.darkOutlineMat,
+      premoveAssets.targetBorderMat,
+      premoveAssets.targetCoreMat
+    )
+
     const particleSpriteTex = createSoftParticleTexture()
 
     const skinMaterials = createDualSkinMaterials(
@@ -1064,6 +1330,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       overlaysGroup,
       effectsGroup,
       hoverMesh,
+      premoveAssets,
       skinMaterials,
       envIntensity: envCfg.envIntensity,
       tweens: [],
@@ -1095,6 +1362,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     let resizeTimerId: number | null = null
     const rimColorSelected = new THREE.Color('#fde68a')
     const rimColorHover = new THREE.Color('#fff4d6')
+    const rimColorPremove = new THREE.Color('#fb7185')
 
     const requestRender = () => {
       if (contextLost || rafId !== 0) return
@@ -1289,10 +1557,11 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
           hoverMesh.visible = true
           const owner = pieceOwnersRef.current.get(hoveredSq)
           const hasSelected = Boolean(selectedSquareRef.current)
-          const isOwnPiece = owner === turnRef.current
+          const activeColor = interactiveColorRef.current
+          const isOwnPiece = activeColor !== null && owner === activeColor
           hoveredInteractiveSq = isOwnPiece ? hoveredSq : null
           renderer.domElement.style.cursor =
-            owner === turnRef.current || hasSelected ? 'pointer' : 'default'
+            isOwnPiece || hasSelected ? 'pointer' : 'default'
         } else {
           hoveredInteractiveSq = null
           hoverMesh.visible = false
@@ -1308,7 +1577,17 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
         const targetIntensity = isSelectedAccent ? 2.2 : 1.1
         const targetHaloOpacity = isSelectedAccent ? 0.56 : 0.34
         const lightLerp = reduceMotion ? 1 : 0.24
-        selectionRimLight.color.copy(isSelectedAccent ? rimColorSelected : rimColorHover)
+        const usePremoveAccent = isPremoveModeRef.current
+        selectionRimLight.color.copy(
+          usePremoveAccent
+            ? rimColorPremove
+            : isSelectedAccent
+              ? rimColorSelected
+              : rimColorHover
+        )
+        pieceHaloMat.color.copy(
+          usePremoveAccent ? rimColorPremove : rimColorSelected
+        )
 
         const rDx = x - selectionRimLight.position.x
         const rDy = 1.35 - selectionRimLight.position.y
@@ -1833,11 +2112,13 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     const isFreshMove = Boolean(moveSig && moveSig !== prevAnimatedMoveSigRef.current)
     prevAnimatedMoveSigRef.current = moveSig
 
-    const newOwners = new Map<Square, Color>()
-    for (const [sq, val] of currentSnap.entries()) {
-      newOwners.set(sq, val.color)
+    if (!isPremoveModeRef.current) {
+      const newOwners = new Map<Square, Color>()
+      for (const [sq, val] of currentSnap.entries()) {
+        newOwners.set(sq, val.color)
+      }
+      pieceOwnersRef.current = newOwners
     }
-    pieceOwnersRef.current = newOwners
 
     const reduceMotion = prefersReducedMotion()
     const now = performance.now()
@@ -2037,12 +2318,92 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       }
     }
 
+    const addSharedOverlayMesh = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      sq: Square,
+      y: number,
+      pulse = false
+    ) => {
+      const mesh = new THREE.Mesh(geo, mat)
+      mesh.userData.sharedOverlayGeo = true
+      mesh.userData.sharedOverlayMat = true
+      const { x, z } = squareToWorld(sq)
+      mesh.rotation.x = -Math.PI / 2
+      mesh.position.set(x, y, z)
+      overlayGroup.add(mesh)
+      if (pulse) {
+        handles.pulses.push({ mesh, baseScale: 1, kind: 'pulse' })
+      }
+    }
+
+    const premoveFromSet = new Set<Square>()
+    const premoveToSet = new Set<Square>()
+    if (premovesEnabled) {
+      for (const pm of premoves) {
+        premoveFromSet.add(pm.from)
+        premoveToSet.add(pm.to)
+      }
+    }
+
     if (lastMove) {
       for (const lmSq of [lastMove.from, lastMove.to]) {
-        if (lmSq === selectedSquare) continue
+        if (
+          lmSq === selectedSquare ||
+          (isPremoveMode && lmSq === premoveSelectedSq) ||
+          premoveFromSet.has(lmSq) ||
+          premoveToSet.has(lmSq)
+        ) {
+          continue
+        }
         addFlatPlane(lmSq, '#facc15', 0.42, 0.005, 0.95)
         addRing(lmSq, 0.435, 0.472, '#09090b', 0.65, 0.0055)
         addRing(lmSq, 0.405, 0.438, '#fde047', 0.9, 0.006)
+      }
+    }
+
+    const pa = handles.premoveAssets
+    for (const sq of premoveFromSet) {
+      if (premoveToSet.has(sq) || (isPremoveMode && sq === premoveSelectedSq)) {
+        continue
+      }
+      addSharedOverlayMesh(pa.planeGeo, pa.fromFillMat, sq, 0.0058)
+      addSharedOverlayMesh(pa.outerFrameRingGeo, pa.darkOutlineMat, sq, 0.0062)
+      addSharedOverlayMesh(pa.innerFrameRingGeo, pa.fromRingMat, sq, 0.0066)
+    }
+
+    for (const sq of premoveToSet) {
+      if (isPremoveMode && sq === premoveSelectedSq) continue
+      addSharedOverlayMesh(pa.planeGeo, pa.toFillMat, sq, 0.0064)
+      addSharedOverlayMesh(pa.outerFrameRingGeo, pa.darkOutlineMat, sq, 0.0068)
+      addSharedOverlayMesh(pa.innerFrameRingGeo, pa.toRingMat, sq, 0.0072)
+    }
+
+    if (isPremoveMode && premoveSelectedSq) {
+      addSharedOverlayMesh(
+        pa.planeGeo,
+        pa.selectedFillMat,
+        premoveSelectedSq,
+        0.0074
+      )
+      addSharedOverlayMesh(
+        pa.outerFrameRingGeo,
+        pa.darkOutlineMat,
+        premoveSelectedSq,
+        0.0078
+      )
+      addSharedOverlayMesh(
+        pa.selectedRingGeo,
+        pa.selectedRingMat,
+        premoveSelectedSq,
+        0.0082,
+        true
+      )
+
+      for (const sq of premoveTargets) {
+        addSharedOverlayMesh(pa.targetOuterRingGeo, pa.darkOutlineMat, sq, 0.012)
+        addSharedOverlayMesh(pa.targetBorderRingGeo, pa.targetBorderMat, sq, 0.013)
+        addSharedOverlayMesh(pa.targetCoreDiscGeo, pa.targetCoreMat, sq, 0.014)
       }
     }
 
@@ -2186,6 +2547,11 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
     vfxId,
     selectedSquare,
     legalTargets,
+    isPremoveMode,
+    premovesEnabled,
+    premoves,
+    premoveSelectedSq,
+    premoveTargets,
     hintSquares?.from,
     hintSquares?.to,
     lastMove?.from,
@@ -2296,6 +2662,25 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
   const displayRanks = orientation === 'b' ? [...BOARD_RANKS].reverse() : BOARD_RANKS
   const displayFiles = orientation === 'b' ? [...BOARD_FILES].reverse() : BOARD_FILES
 
+  const premoveFromSet = new Set<Square>()
+  const premoveToBadgeMap = new Map<Square, number>()
+  if (premovesEnabled) {
+    premoves.forEach((pm, idx) => {
+      premoveFromSet.add(pm.from)
+      premoveToBadgeMap.set(pm.to, idx + 1)
+    })
+  }
+
+  const handle3DContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (webglUnsupported || !interactive) return
+    e.preventDefault()
+    if (premoves.length > 0 || premoveSelectedSq !== null) {
+      setPremoveSelectedSq(null)
+      soundEffects.playUiClick()
+      onClearPremoves?.()
+    }
+  }
+
   return (
     <div
       data-board-view="3d"
@@ -2303,6 +2688,7 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
       data-white-skin={resolvedWhiteSkin}
       data-black-skin={resolvedBlackSkin}
       data-board-theme={boardThemeId}
+      onContextMenu={handle3DContextMenu}
       className={`relative select-none ${sizeClass}`}
     >
       {webglUnsupported ? (
@@ -2329,6 +2715,25 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
             className="relative aspect-[4/3] sm:aspect-[16/11] w-full rounded-2xl overflow-visible"
           >
             <div ref={mountRef} className="w-full h-full" />
+
+            {lastMoveAnnotation && (
+              <div
+                data-testid="board3d-move-quality-pill"
+                data-move-quality-badge={lastMoveAnnotation.badge}
+                data-move-quality-square={lastMoveAnnotation.square}
+                className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#161513]/90 backdrop-blur-sm border border-white/15 shadow-[0_6px_18px_rgba(0,0,0,0.55)] pointer-events-none"
+              >
+                <span
+                  style={{ backgroundColor: lastMoveAnnotation.color }}
+                  className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-black leading-none text-white border border-stone-950 shadow-sm"
+                >
+                  {lastMoveAnnotation.badge}
+                </span>{' '}
+                <span className="text-[11px] font-extrabold tracking-wide text-stone-100">
+                  {lastMoveAnnotation.square}
+                </span>
+              </div>
+            )}
 
             {activePendingPromotion && (
               <PromotionPicker
@@ -2429,6 +2834,23 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {canConfigurePremoves && (
+                <button
+                  type="button"
+                  data-testid="premove-toggle-button"
+                  aria-pressed={premovesEnabled}
+                  title="Toggle premoves (queue moves ahead during opponent's turn)"
+                  onClick={handleTogglePremoves}
+                  className={`min-h-[38px] sm:min-h-[32px] px-2.5 py-1.5 sm:py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer touch-manipulation ${
+                    premovesEnabled
+                      ? 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/55 text-rose-200'
+                      : 'bg-[#272522] hover:bg-[#32302c] border-[#3d3b38] text-stone-400'
+                  }`}
+                >
+                  {premovesEnabled ? 'Premove: ON' : 'Premove: OFF'}
+                </button>
+              )}
+
               {(
                 [
                   { id: 'classic', label: 'Classic' },
@@ -2489,14 +2911,32 @@ export default function ChessBoard3D(props: ChessBoardViewProps) {
               displayFiles.map((file) => {
                 const sq = `${file}${rank}` as Square
                 const piece = chess.get(sq)
+                const premoveBadgeNum = premoveToBadgeMap.get(sq)
                 return (
                   <button
                     key={sq}
                     type="button"
                     data-square={sq}
                     aria-label={`Square ${sq}${piece ? ` ${piece.color === 'w' ? 'White' : 'Black'} ${piece.type}` : ''}`}
-                    onClick={() => handleSquareClick(sq)}
-                  />
+                    onClick={() => handleBoardSquareClick(sq)}
+                  >
+                    {premoveFromSet.has(sq) && <span data-premove-from={sq} />}
+                    {premoveBadgeNum !== undefined && (
+                      <span
+                        data-premove-to={sq}
+                        data-premove-badge={premoveBadgeNum}
+                        data-premove-badge-square={sq}
+                      >
+                        {premoveBadgeNum}
+                      </span>
+                    )}
+                    {isPremoveMode && premoveSelectedSq === sq && (
+                      <span data-premove-selected={sq} />
+                    )}
+                    {isPremoveMode && premoveTargets.has(sq) && (
+                      <span data-premove-target={sq} />
+                    )}
+                  </button>
                 )
               })
             )}

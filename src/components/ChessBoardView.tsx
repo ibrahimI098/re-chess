@@ -30,6 +30,10 @@ import type {
   TargetMode,
   VfxId,
 } from '../types/game'
+import {
+  usePremovesEnabled,
+  useSetPremovesEnabled,
+} from './CosmeticsContext'
 import { PromotionPicker } from './PromotionPicker'
 import { ChessPieceSvg } from './pieces/ChessPieceSvg'
 import { useBoardInteraction } from './useBoardInteraction'
@@ -74,7 +78,7 @@ const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'] as const
 const DRAG_DEADZONE_PX = 6
 const TOUCH_LIFT_OFFSET_PX = 28
-const MAX_PREMOVES = 5
+export const MAX_PREMOVES = 5
 
 const MARK_PALETTE = [
   { id: 'gold', label: 'Gold', hex: '#f59e0b' },
@@ -143,7 +147,7 @@ function countBoardPieces(chess: Chess): number {
   return count
 }
 
-function getPremoveTargets(
+export function getPremoveTargets(
   sq: Square,
   piece: PieceSymbol,
   color: Color
@@ -221,7 +225,7 @@ function getPremoveTargets(
   return targets
 }
 
-function computeVirtualPremoveBoard(
+export function computeVirtualPremoveBoard(
   chess: Chess,
   premoves: ReadonlyArray<PremoveEntry>
 ): Map<Square, { type: PieceSymbol; color: Color }> {
@@ -501,9 +505,23 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
     lastMoveAnnotation = null,
   } = props
 
+  const contextPremovesEnabled = usePremovesEnabled()
+  const contextSetPremoves = useSetPremovesEnabled()
+  const [localPremovesEnabled, setLocalPremovesEnabled] = useState(true)
+  const premovesEnabled = contextSetPremoves
+    ? contextPremovesEnabled
+    : localPremovesEnabled
+  const canConfigurePremoves = Boolean(
+    interactive && premoveColor && onQueuePremove
+  )
+
   const turn: Color = chess.turn()
   const isPremoveMode = Boolean(
-    interactive && premoveColor && turn !== premoveColor && onQueuePremove
+    premovesEnabled &&
+      interactive &&
+      premoveColor &&
+      turn !== premoveColor &&
+      onQueuePremove
   )
 
   const interaction = useBoardInteraction({
@@ -649,6 +667,36 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
       setPremoveSelectedSq(null)
     }
   }, [isPremoveMode])
+
+  const handleTogglePremoves = useCallback(() => {
+    const next = !premovesEnabled
+    soundEffects.playUiClick()
+    if (!next) {
+      if (dragRef.current?.isPremove) {
+        cancelActiveDrag()
+      }
+      setPremoveSelectedSq(null)
+      onClearPremoves?.()
+    }
+    if (contextSetPremoves) {
+      contextSetPremoves(next)
+    } else {
+      setLocalPremovesEnabled(next)
+    }
+  }, [premovesEnabled, contextSetPremoves, cancelActiveDrag, onClearPremoves])
+
+  // Clear active premove selection and queued premoves if premovesEnabled is toggled off externally
+  useEffect(() => {
+    if (!premovesEnabled) {
+      if (dragRef.current?.isPremove) {
+        cancelActiveDrag()
+      }
+      setPremoveSelectedSq(null)
+      if (premoves.length > 0) {
+        onClearPremoves?.()
+      }
+    }
+  }, [premovesEnabled, premoves.length, cancelActiveDrag, onClearPremoves])
 
   // Cancel any in-flight drag, right-click drag, or stuck Mark Mode if board locks (interactive -> false)
   useEffect(() => {
@@ -1744,20 +1792,41 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
             </div>
           )}
 
-          {premoves.length > 0 && onClearPremoves && (
-            <button
-              type="button"
-              data-testid="cancel-premove-button"
-              onClick={() => {
-                soundEffects.playUiClick()
-                setPremoveSelectedSq(null)
-                onClearPremoves()
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 border border-rose-400/55 text-[11px] font-bold shadow-sm transition cursor-pointer touch-manipulation ml-auto"
-            >
-              <X className="w-3 h-3" />
-              <span>Cancel Premove ({premoves.length})</span>
-            </button>
+          {(canConfigurePremoves || (premoves.length > 0 && onClearPremoves)) && (
+            <div className="inline-flex items-center gap-1.5 ml-auto">
+              {canConfigurePremoves && (
+                <button
+                  type="button"
+                  data-testid="premove-toggle-button"
+                  aria-pressed={premovesEnabled}
+                  title="Toggle premoves (queue moves ahead during opponent's turn)"
+                  onClick={handleTogglePremoves}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border shadow-sm transition cursor-pointer touch-manipulation ${
+                    premovesEnabled
+                      ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border-rose-400/45'
+                      : 'bg-[#21201d]/95 hover:bg-[#2c2a26] text-stone-400 border-[#3d3b38]'
+                  }`}
+                >
+                  <span>{premovesEnabled ? 'Premove: ON' : 'Premove: OFF'}</span>
+                </button>
+              )}
+
+              {premoves.length > 0 && onClearPremoves && (
+                <button
+                  type="button"
+                  data-testid="cancel-premove-button"
+                  onClick={() => {
+                    soundEffects.playUiClick()
+                    setPremoveSelectedSq(null)
+                    onClearPremoves()
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 border border-rose-400/55 text-[11px] font-bold shadow-sm transition cursor-pointer touch-manipulation"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Cancel Premove ({premoves.length})</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

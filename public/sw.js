@@ -1,18 +1,20 @@
-/* Re:Chess Production PWA Service Worker (zero-dependency, v2)
+/* Re:Chess Production PWA Service Worker (zero-dependency, v3)
  * - Network-first for HTML/navigation requests (always serves fresh deployments, offline shell fallback)
  * - Cache-first for immutable content-hashed Vite bundles (/assets/*-[hash].js|css) -> 0 redundant mobile re-downloads
- * - Stale-while-revalidate for mutable static shell files (manifest.webmanifest, icon.svg, og-preview.png)
+ * - Stale-while-revalidate for mutable static shell files (manifest.webmanifest, icon.svg, PNG icons, og-preview.png)
  * - Bounded FIFO cache pruning (MAX_CACHE_ENTRIES) so old deployments never bloat mobile storage
  * - Strictly bypasses Firebase Auth/Firestore/Functions, external APIs, and non-GET requests
  */
 
-const CACHE_VERSION = 're-chess-v2'
+const CACHE_VERSION = 're-chess-v3'
 const MAX_CACHE_ENTRIES = 80
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './icon.svg',
+  './icon-192.png',
+  './apple-touch-icon.png',
   './og-preview.png',
 ]
 

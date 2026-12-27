@@ -1,9 +1,16 @@
 # Dependencies
 node_modules/
+functions/node_modules/
 
 # Build output & TypeScript cache
 dist/
+functions/lib/
 *.tsbuildinfo
+
+# Firebase & Mobile native directories
+.firebase/
+android/
+ios/
 
 # Environment & secrets
 .env
