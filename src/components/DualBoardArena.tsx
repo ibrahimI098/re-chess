@@ -594,15 +594,20 @@ export const DualBoardArena = memo(function DualBoardArena({
     [currentChess, evalPuzzle]
   )
 
+  const needsLiveFeasibilityBanner =
+    !singleSideColor && !enforceSoloStakes && !customBoardPositionFen && !solved && !failed
+
   const feasibility = useMemo(
     () =>
-      checkTargetFeasibility(
-        currentChess,
-        evalPuzzle.targetMode,
-        evalPuzzle.targetSpecs,
-        evalPuzzle.targetFen
-      ),
-    [currentChess, evalPuzzle]
+      needsLiveFeasibilityBanner
+        ? checkTargetFeasibility(
+            currentChess,
+            evalPuzzle.targetMode,
+            evalPuzzle.targetSpecs,
+            evalPuzzle.targetFen
+          )
+        : { feasible: true },
+    [needsLiveFeasibilityBanner, currentChess, evalPuzzle]
   )
 
   const playerMovesCount = singleSideColor
@@ -652,15 +657,11 @@ export const DualBoardArena = memo(function DualBoardArena({
     const addedTimed: TimedMove[] = []
     const addedAnnotations: Array<LastMoveAnnotation | null> = []
     let latestMove: Move = movesToCommit[0]
+    let rollingEval = matchEval
     const nowElapsed = Date.now() - startTimeRef.current
 
     for (const req of movesToCommit) {
-      const beforeEval = evaluateTargetMatch(
-        nextChess,
-        evalPuzzle.targetFen,
-        evalPuzzle.targetMode,
-        evalPuzzle.targetSpecs
-      )
+      const beforeEval = rollingEval
       const m = nextChess.move({ from: req.from, to: req.to, promotion: req.promotion })
       if (!m) break
       addedFens.push(nextChess.fen())
@@ -674,6 +675,7 @@ export const DualBoardArena = memo(function DualBoardArena({
         evalPuzzle.targetMode,
         evalPuzzle.targetSpecs
       )
+      rollingEval = afterEval
       const postFeasible = checkTargetFeasibility(
         nextChess,
         evalPuzzle.targetMode,
@@ -717,12 +719,7 @@ export const DualBoardArena = memo(function DualBoardArena({
     setNudge(initialCoachingBanner ?? null)
     onStateChange?.(nextChess, newSanHistory)
 
-    const nextEval = evaluateTargetMatch(
-      nextChess,
-      evalPuzzle.targetFen,
-      evalPuzzle.targetMode,
-      evalPuzzle.targetSpecs
-    )
+    const nextEval = rollingEval
 
     const newlyLockedTarget = nextEval.matchedCount > matchEval.matchedCount
     const isPlayerMove =
@@ -1000,6 +997,21 @@ export const DualBoardArena = memo(function DualBoardArena({
     }
     commitMovedObjects([moved])
   }
+
+  const executeMoveRef = useRef(executeMove)
+  executeMoveRef.current = executeMove
+  const handleAttemptMove = useCallback(
+    (from: Square, to: Square, promotion?: PieceSymbol) => {
+      executeMoveRef.current(from, to, promotion)
+    },
+    []
+  )
+  const handleSelectPiece = useCallback((piece: PieceSymbol | null) => {
+    setSelectedPiece(piece)
+  }, [])
+  const handleNudge = useCallback((msg: string) => {
+    setNudge(msg)
+  }, [])
 
   const handleShowHint = () => {
     if (solved || failed || settledRef.current) return
@@ -1377,7 +1389,7 @@ export const DualBoardArena = memo(function DualBoardArena({
   }
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return
       const target = e.target as HTMLElement | null
       if (
         target &&
@@ -2015,9 +2027,9 @@ export const DualBoardArena = memo(function DualBoardArena({
                   }
                   onQueuePremove={handleQueuePremove}
                   onClearPremoves={handleClearPremoves}
-                  onSelectPiece={(p) => setSelectedPiece(p)}
-                  onAttemptMove={executeMove}
-                  onNudge={(msg) => setNudge(msg)}
+                  onSelectPiece={handleSelectPiece}
+                  onAttemptMove={handleAttemptMove}
+                  onNudge={handleNudge}
                   sizeClass={boardColumnClass}
                 />
 

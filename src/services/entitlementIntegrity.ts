@@ -23,6 +23,9 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const ALLOWED_PROVIDERS = new Set<EntitlementProvider>([
   'paddle',
   'lemonsqueezy',
+  'revenuecat',
+  'google-play',
+  'apple-appstore',
   'preview-local',
 ])
 

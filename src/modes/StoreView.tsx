@@ -152,8 +152,9 @@ interface StoreViewProps {
   entitlements?: PlayerEntitlements
   onGrantEntitlement?: (
     skuId: MonetizationSkuId,
-    provider?: 'paddle' | 'lemonsqueezy' | 'preview-local'
+    provider?: PlayerEntitlements['provider']
   ) => void
+  onRestoreEntitlements?: (entitlements: PlayerEntitlements) => void
   onOpenLegal?: (tab: 'pledge' | 'privacy' | 'terms') => void
 }
 
@@ -166,6 +167,7 @@ export function StoreView({
   onChangeViewMode,
   entitlements,
   onGrantEntitlement,
+  onRestoreEntitlements,
   onOpenLegal,
 }: StoreViewProps) {
   const activeEntitlements = entitlements ?? profile.entitlements
@@ -550,6 +552,9 @@ export function StoreView({
     setRestoringPurchases(true)
     try {
       const result = await restorePurchases(profile.uid)
+      if (result.entitlements) {
+        onRestoreEntitlements?.(result.entitlements)
+      }
       if (result.restored) {
         soundEffects.playCoinClaim()
       }

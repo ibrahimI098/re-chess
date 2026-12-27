@@ -432,21 +432,40 @@ export const ChessBoardView = memo(function ChessBoardView(props: ChessBoardView
   const { viewMode = '2d', flatIn3D = false, sizeClass = 'w-full max-w-[460px]' } = props
 
   if (viewMode === '3d' && !flatIn3D) {
+    const premoveCount = props.premoves?.length ?? 0
     return (
-      <Board3DErrorBoundary
-        fallback={
-          <div className={`space-y-1.5 ${sizeClass}`}>
-            <div className="text-[11px] font-semibold text-amber-300 bg-amber-500/15 border border-amber-400/35 rounded-lg px-2.5 py-1 text-center">
-              3D view unavailable on this device — showing 2D board
+      <div className={sizeClass}>
+        <Board3DErrorBoundary
+          fallback={
+            <div className="space-y-1.5 w-full">
+              <div className="text-[11px] font-semibold text-amber-300 bg-amber-500/15 border border-amber-400/35 rounded-lg px-2.5 py-1 text-center">
+                3D view unavailable on this device — showing 2D board
+              </div>
+              <ChessBoardView2D {...props} viewMode="2d" sizeClass="w-full" />
             </div>
-            <ChessBoardView2D {...props} viewMode="2d" sizeClass="w-full" />
+          }
+        >
+          <Suspense fallback={<ChessBoardView2D {...props} viewMode="2d" sizeClass="w-full" />}>
+            <LazyChessBoard3D {...props} sizeClass="w-full" />
+          </Suspense>
+        </Board3DErrorBoundary>
+        {premoveCount > 0 && props.onClearPremoves && (
+          <div className="mt-1.5 flex justify-end px-1">
+            <button
+              type="button"
+              data-testid="cancel-premove-button"
+              onClick={() => {
+                soundEffects.playUiClick()
+                props.onClearPremoves?.()
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 border border-rose-400/55 text-[11px] font-bold shadow-sm transition cursor-pointer touch-manipulation"
+            >
+              <X className="w-3 h-3" />
+              <span>Cancel Premove ({premoveCount})</span>
+            </button>
           </div>
-        }
-      >
-        <Suspense fallback={<ChessBoardView2D {...props} viewMode="2d" />}>
-          <LazyChessBoard3D {...props} />
-        </Suspense>
-      </Board3DErrorBoundary>
+        )}
+      </div>
     )
   }
 
@@ -631,11 +650,12 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
     }
   }, [isPremoveMode])
 
-  // Cancel any in-flight drag or right-click drag if board locks (interactive -> false)
+  // Cancel any in-flight drag, right-click drag, or stuck Mark Mode if board locks (interactive -> false)
   useEffect(() => {
     if (!interactive) {
       cancelActiveDrag()
       setPremoveSelectedSq(null)
+      setMarkMode(false)
     }
   }, [interactive, cancelActiveDrag])
 

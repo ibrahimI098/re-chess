@@ -381,6 +381,9 @@ function sanitizeEntitlements(raw: unknown): PlayerEntitlements {
   const provider: EntitlementProvider | undefined =
     raw.provider === 'paddle' ||
     raw.provider === 'lemonsqueezy' ||
+    raw.provider === 'revenuecat' ||
+    raw.provider === 'google-play' ||
+    raw.provider === 'apple-appstore' ||
     raw.provider === 'preview-local'
       ? raw.provider
       : undefined
@@ -665,6 +668,9 @@ export function useProfileStore() {
       document.documentElement.dataset.uiTheme = themeCfg.id
       document.documentElement.dataset.themeMode = themeCfg.mode
     }
+  }, [profile.uiTheme])
+
+  useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(profile))
     } catch {
@@ -1329,7 +1335,12 @@ export function useProfileStore() {
     (skuId: MonetizationSkuId, provider: EntitlementProvider = 'preview-local') => {
       if (!isValidSkuId(skuId)) return
       const validProvider: EntitlementProvider =
-        provider === 'paddle' || provider === 'lemonsqueezy' || provider === 'preview-local'
+        provider === 'paddle' ||
+        provider === 'lemonsqueezy' ||
+        provider === 'revenuecat' ||
+        provider === 'google-play' ||
+        provider === 'apple-appstore' ||
+        provider === 'preview-local'
           ? provider
           : 'preview-local'
 
@@ -1425,6 +1436,42 @@ export function useProfileStore() {
     []
   )
 
+  const applyRestoredEntitlements = useCallback((serverEntitlements: PlayerEntitlements) => {
+    const clean = sanitizeEntitlements(serverEntitlements)
+    setProfile((prev) => {
+      let nextSkins = [...prev.unlockedSkins]
+      let nextBoards = [...prev.unlockedBoards]
+      let nextVfx = [...prev.unlockedVfx]
+      let nextEnvironments = [...(prev.unlockedEnvironments ?? ['studio'])]
+
+      if (clean.hasCosmeticsVault) {
+        nextSkins = [...nextSkins, ...PIECE_SKINS.map((s) => s.id)]
+        nextBoards = [...nextBoards, ...BOARD_THEMES.map((b) => b.id)]
+        nextVfx = [...nextVfx, ...VFX_EFFECTS.map((v) => v.id)]
+        nextEnvironments = [...nextEnvironments, ...ENVIRONMENTS.map((e) => e.id)]
+      }
+
+      for (const packSku of clean.ownedPacks) {
+        const product = getProductById(packSku)
+        if (product.packContents) {
+          nextSkins = [...nextSkins, ...product.packContents.skins]
+          nextBoards = [...nextBoards, ...product.packContents.boards]
+          nextVfx = [...nextVfx, ...product.packContents.vfx]
+          nextEnvironments = [...nextEnvironments, ...product.packContents.environments]
+        }
+      }
+
+      return withEvaluatedStamps({
+        ...prev,
+        unlockedSkins: Array.from(new Set<PieceSkinId>(nextSkins)),
+        unlockedBoards: Array.from(new Set<BoardThemeId>(nextBoards)),
+        unlockedVfx: Array.from(new Set<VfxId>(nextVfx)),
+        unlockedEnvironments: Array.from(new Set<EnvironmentId>(nextEnvironments)),
+        entitlements: clean,
+      })
+    })
+  }, [])
+
   return {
     profile,
     lastStreakShieldSaved,
@@ -1457,6 +1504,7 @@ export function useProfileStore() {
     unlockAndEquipVfx,
     unlockAndEquipEnvironment,
     grantEntitlement,
+    applyRestoredEntitlements,
     toggleSound,
     setAmbientMood,
     setAmbientVisualsEnabled,

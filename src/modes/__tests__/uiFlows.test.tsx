@@ -44,12 +44,35 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
       addEventListener: () => {},
       removeEventListener: () => {},
     }))
+    await Promise.all([
+      import('../AcademyView'),
+      import('../AccountAndRankingView'),
+      import('../CoopArenaView'),
+      import('../CreatorStudioView'),
+      import('../DailyBoardView'),
+      import('../DetectiveModeView'),
+      import('../LeaderboardsView'),
+      import('../ParallelRaceView'),
+      import('../QuickPlayView'),
+      import('../SabotageArenaView'),
+      import('../SenseiCoachView'),
+      import('../StoreView'),
+      import('../StoryModeView'),
+      import('../TournamentRoyaleView'),
+      import('../../components/board3d/ChessBoard3D'),
+    ])
     const warmContainer = document.createElement('div')
     document.body.appendChild(warmContainer)
     const warmRoot = createRoot(warmContainer)
     await act(async () => {
       warmRoot.render(<App />)
     })
+    const waitUntilLoaded = async () => {
+      for (let i = 0; i < 40; i++) {
+        if (!warmContainer.textContent?.includes('Preparing studio board')) return
+        await new Promise((r) => setTimeout(r, 15))
+      }
+    }
     const tabs = [
       'Story Mode',
       'Quick Play',
@@ -69,24 +92,24 @@ describe('Re:Chess Phase 2 UI Integration Flows', () => {
     for (const label of tabs) {
       await act(async () => {
         clickButtonByText(warmContainer, label)
-        await new Promise((r) => setTimeout(r, 15))
+        await waitUntilLoaded()
       })
     }
     await act(async () => {
       clickButtonByText(warmContainer, 'Quick Play')
-      await new Promise((r) => setTimeout(r, 15))
+      await waitUntilLoaded()
     })
     await act(async () => {
       const btn3d = warmContainer.querySelector('[data-testid="perspective-cycle"]') as HTMLButtonElement | null
       btn3d?.click()
-      await new Promise((r) => setTimeout(r, 80))
+      await new Promise((r) => setTimeout(r, 60))
     })
     act(() => {
       warmRoot.unmount()
     })
     warmContainer.remove()
     localStorage.clear()
-  })
+  }, 30000)
 
   beforeEach(() => {
     localStorage.clear()

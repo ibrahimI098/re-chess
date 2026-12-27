@@ -188,6 +188,8 @@ export interface MultiplayerRoomState {
   sharedSanHistory?: string[]
   mentorPing?: MentorPing | null
   chatMessages?: Array<{ sender: string; text: string; ts: number }>
+  hostUid?: string
+  guestUid?: string | null
   players: Record<string, RoomPlayerState>
   updatedAt: number
 }
@@ -270,7 +272,13 @@ export type MonetizationSkuId =
   | 'pack-royal-marble'
   | 'pack-midnight-neon'
 
-export type EntitlementProvider = 'paddle' | 'lemonsqueezy' | 'preview-local'
+export type EntitlementProvider =
+  | 'paddle'
+  | 'lemonsqueezy'
+  | 'revenuecat'
+  | 'google-play'
+  | 'apple-appstore'
+  | 'preview-local'
 
 export interface PlayerEntitlements {
   hasClubPass: boolean

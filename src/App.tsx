@@ -230,6 +230,7 @@ export function App() {
     setBoardViewMode,
     setUiTheme,
     grantEntitlement,
+    applyRestoredEntitlements,
   } = useProfileStore()
 
   const [activeTab, setActiveTab] = useState<AppTab>('hub')
@@ -1305,6 +1306,7 @@ export function App() {
               onChangeViewMode={setBoardViewMode}
               entitlements={profile.entitlements}
               onGrantEntitlement={grantEntitlement}
+              onRestoreEntitlements={applyRestoredEntitlements}
               onOpenLegal={openLegalModal}
             />
           )}

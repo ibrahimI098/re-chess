@@ -316,4 +316,71 @@ describe('GothamChess Board Features (Premoves, Mark Mode, Quality Badges, Move 
       container.querySelector('button[data-square="f3"]')?.getAttribute('aria-label')
     ).toContain('White n')
   })
+
+  it('auto-exits Mark Mode when board locks and ignores defaultPrevented ArrowLeft from 3D pad', () => {
+    const chess = new Chess()
+    act(() => {
+      root.render(<ChessBoardView chess={chess} interactive={true} />)
+    })
+    const markToggle = container.querySelector(
+      '[data-testid="mark-mode-toggle"]'
+    ) as HTMLButtonElement
+    act(() => {
+      markToggle.click()
+    })
+    expect(markToggle.getAttribute('aria-pressed')).toBe('true')
+
+    // Board locks (puzzle solved / timeline review) -> Mark Mode exits automatically
+    act(() => {
+      root.render(<ChessBoardView chess={chess} interactive={false} />)
+    })
+    act(() => {
+      root.render(<ChessBoardView chess={chess} interactive={true} />)
+    })
+    const freshToggle = container.querySelector(
+      '[data-testid="mark-mode-toggle"]'
+    ) as HTMLButtonElement
+    expect(freshToggle.getAttribute('aria-pressed')).toBe('false')
+
+    // Verify DualBoardArena ArrowLeft shortcut skips events already handled by 3D camera pad
+    const puzzle = makeTestPuzzle()
+    act(() => {
+      root.render(
+        <DualBoardArena
+          puzzle={puzzle}
+          skinId="staunton"
+          boardThemeId="emerald-club"
+          vfxId="emerald-snap"
+          viewMode="2d"
+          onChangeViewMode={() => {}}
+          ghostOverlayDefault={true}
+          coinReward={25}
+          hideTargetBoard={true}
+        />
+      )
+    })
+    clickSquare(container, 'e2')
+    clickSquare(container, 'e4')
+    expect(container.querySelector('[data-testid="replay-counter"]')?.textContent).toBe(
+      'Move 1 / 1'
+    )
+
+    // Simulated 3D orbit pad keydown where preventDefault() was called
+    act(() => {
+      const guardedEvt = new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true })
+      guardedEvt.preventDefault()
+      window.dispatchEvent(guardedEvt)
+    })
+    expect(container.querySelector('[data-testid="replay-counter"]')?.textContent).toBe(
+      'Move 1 / 1'
+    )
+
+    // Normal ArrowLeft steps back to Move 0 / 1
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true }))
+    })
+    expect(container.querySelector('[data-testid="replay-counter"]')?.textContent).toBe(
+      'Move 0 / 1'
+    )
+  })
 })

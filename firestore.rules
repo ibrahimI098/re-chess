@@ -49,14 +49,15 @@ service cloud.firestore {
     }
 
     // Enforce bounded Blueprint Coins on client-sync writes:
-    // - New profile cannot start with > 1000 coins
-    // - Single client update cannot jump coins by > 1000
+    // - Allows legitimate offline-to-cloud sign-in migrations (<= 25,000 coins)
+    // - Caps single client sync deltas (<= 5,000) while blocking infinite-coin cheats
+    // - Authoritative server balance always lives in Admin-only `serverWallet`
     function hasValidCoinsOnCreate() {
       return !('coins' in request.resource.data)
         || (
           request.resource.data.coins is number
           && request.resource.data.coins >= 0
-          && request.resource.data.coins <= 1000
+          && request.resource.data.coins <= 25000
         );
     }
 
@@ -68,8 +69,8 @@ service cloud.firestore {
           && request.resource.data.coins <= 1000000
           && (
             !('coins' in resource.data)
-              ? request.resource.data.coins <= 1000
-              : (request.resource.data.coins - resource.data.coins) <= 1000
+              ? request.resource.data.coins <= 25000
+              : (request.resource.data.coins - resource.data.coins) <= 5000
           )
         );
     }

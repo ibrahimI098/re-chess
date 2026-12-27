@@ -168,10 +168,20 @@ function buildJoinedRoomState(
     )?.totalCount ?? 4
 
   const prior = alreadyInRoom ? existing.players[player.uid] : undefined
+  const resolvedHostUid =
+    existing.hostUid ?? Object.keys(existing.players)[0] ?? player.uid
+  const resolvedGuestUid =
+    existing.mode === 'royale'
+      ? (existing.guestUid ?? null)
+      : player.uid !== resolvedHostUid
+        ? (existing.guestUid ?? player.uid)
+        : (existing.guestUid ?? null)
 
   return stripUndefinedDeep(
     sanitizeRoomForRules({
       ...existing,
+      hostUid: resolvedHostUid,
+      guestUid: resolvedGuestUid,
       players: {
         ...existing.players,
         [player.uid]: {
@@ -197,10 +207,14 @@ export async function createMultiplayerRoom(
 ): Promise<MultiplayerRoomState> {
   const requested = initial.roomCode?.trim().toUpperCase()
   let roomCode = requested && ROOM_CODE_RE.test(requested) ? requested : generateRoomCode()
+  const inferredHostUid =
+    initial.hostUid ?? Object.keys(initial.players ?? {})[0]
 
   let room = stripUndefinedDeep(
     sanitizeRoomForRules({
       ...initial,
+      ...(inferredHostUid ? { hostUid: inferredHostUid } : {}),
+      guestUid: initial.guestUid ?? null,
       roomCode,
       updatedAt: Date.now(),
     })
@@ -217,6 +231,8 @@ export async function createMultiplayerRoom(
         const candidateRoom = stripUndefinedDeep(
           sanitizeRoomForRules({
             ...initial,
+            ...(inferredHostUid ? { hostUid: inferredHostUid } : {}),
+            guestUid: initial.guestUid ?? null,
             roomCode: candidateCode,
             updatedAt: Date.now(),
           })

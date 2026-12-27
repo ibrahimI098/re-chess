@@ -1,18 +1,34 @@
-/* Re:Chess Production PWA Service Worker (zero-dependency)
- * - Network-first for HTML/navigation requests (fresh deployments, offline shell fallback)
- * - Stale-while-revalidate for same-origin static assets (JS/CSS bundles, icon.svg, manifest)
- * - Never caches Firebase Auth/Firestore APIs, external APIs, or non-GET requests
+/* Re:Chess Production PWA Service Worker (zero-dependency, v2)
+ * - Network-first for HTML/navigation requests (always serves fresh deployments, offline shell fallback)
+ * - Cache-first for immutable content-hashed Vite bundles (/assets/*-[hash].js|css) -> 0 redundant mobile re-downloads
+ * - Stale-while-revalidate for mutable static shell files (manifest.webmanifest, icon.svg, og-preview.png)
+ * - Bounded FIFO cache pruning (MAX_CACHE_ENTRIES) so old deployments never bloat mobile storage
+ * - Strictly bypasses Firebase Auth/Firestore/Functions, external APIs, and non-GET requests
  */
 
-const CACHE_VERSION = 're-chess-v1'
-const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg']
+const CACHE_VERSION = 're-chess-v2'
+const MAX_CACHE_ENTRIES = 80
+const CORE_ASSETS = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './icon.svg',
+  './og-preview.png',
+]
+
+const IMMUTABLE_ASSET_PATTERN = /\/assets\/.+-[A-Za-z0-9_-]{6,}\.(?:js|css|woff2?|png|svg|webp)$/i
 
 const BYPASS_HOST_PATTERNS = [
   /googleapis\.com$/i,
   /firebaseio\.com$/i,
   /firebaseapp\.com$/i,
   /firebase\.com$/i,
+  /cloudfunctions\.net$/i,
+  /\.a\.run\.app$/i,
   /gstatic\.com$/i,
+  /revenuecat\.com$/i,
+  /lemonsqueezy\.com$/i,
+  /paddle\.com$/i,
   /google-analytics\.com$/i,
   /googletagmanager\.com$/i,
 ]
@@ -34,6 +50,17 @@ function isNavigationRequest(request) {
 
 function isCacheableResponse(response) {
   return Boolean(response && response.ok && response.type === 'basic')
+}
+
+async function putAndTrimCache(cache, request, response) {
+  await cache.put(request, response)
+  const keys = await cache.keys()
+  if (keys.length > MAX_CACHE_ENTRIES) {
+    const excess = keys.length - MAX_CACHE_ENTRIES
+    for (let i = 0; i < excess; i++) {
+      await cache.delete(keys[i])
+    }
+  }
 }
 
 self.addEventListener('install', (event) => {
@@ -82,7 +109,10 @@ self.addEventListener('fetch', (event) => {
         .then((networkResponse) => {
           if (isCacheableResponse(networkResponse)) {
             const copy = networkResponse.clone()
-            caches.open(CACHE_VERSION).then((cache) => cache.put(request, copy)).catch(() => {})
+            caches
+              .open(CACHE_VERSION)
+              .then((cache) => putAndTrimCache(cache, request, copy))
+              .catch(() => {})
           }
           return networkResponse
         })
@@ -98,14 +128,34 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // Stale-while-revalidate for static assets (JS/CSS bundles, icon.svg, manifest, etc.)
+  // Cache-first for immutable content-hashed Vite chunks (zero wasted mobile revalidation traffic)
+  if (IMMUTABLE_ASSET_PATTERN.test(url.pathname)) {
+    event.respondWith(
+      caches.open(CACHE_VERSION).then(async (cache) => {
+        const cached = await cache.match(request)
+        if (cached) return cached
+        try {
+          const networkResponse = await fetch(request)
+          if (isCacheableResponse(networkResponse)) {
+            putAndTrimCache(cache, request, networkResponse.clone()).catch(() => {})
+          }
+          return networkResponse
+        } catch {
+          return Response.error()
+        }
+      })
+    )
+    return
+  }
+
+  // Stale-while-revalidate for mutable static assets (manifest, icons, OG image)
   event.respondWith(
     caches.open(CACHE_VERSION).then(async (cache) => {
       const cached = await cache.match(request)
       const revalidate = fetch(request)
         .then((networkResponse) => {
           if (isCacheableResponse(networkResponse)) {
-            cache.put(request, networkResponse.clone()).catch(() => {})
+            putAndTrimCache(cache, request, networkResponse.clone()).catch(() => {})
           }
           return networkResponse
         })

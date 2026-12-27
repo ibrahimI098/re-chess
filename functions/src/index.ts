@@ -126,6 +126,15 @@ const STORE_PRODUCT_ID_ALIAS: Record<string, MonetizationSkuId> = {
   'pack-midnight-neon': 'pack-midnight-neon',
   rechess_pack_midnight_neon: 'pack-midnight-neon',
   'com.rechess.pack_midnight_neon': 'pack-midnight-neon',
+  're:chess club — lifetime pass': 'club-pass-lifetime',
+  're:chess club - lifetime pass': 'club-pass-lifetime',
+  're:chess club': 'club-pass-lifetime',
+  'complete cosmetics vault': 'cosmetics-vault-lifetime',
+  'cosmetics vault': 'cosmetics-vault-lifetime',
+  'cozy cabin style pack': 'pack-cozy-cabin',
+  'tournament pro style pack': 'pack-tournament-pro',
+  'royal marble style pack': 'pack-royal-marble',
+  'midnight neon style pack': 'pack-midnight-neon',
 }
 
 // Server-authoritative Blueprint Coin prices mirroring src/config/cosmetics.ts
@@ -537,7 +546,13 @@ export const verifyPurchaseWebhook = onRequest({ cors: false }, async (req, res)
     uid = sanitizeUid(event.app_user_id)
     skuId = resolveAllowedSku(event.product_id)
     txId = sanitizeTxId(event.transaction_id ?? event.id)
-    if (typeof event.price === 'number' && Number.isFinite(event.price)) {
+    // `event.price` in RevenueCat webhooks is pre-tax USD; only compare when currency is USD (or omitted -> USD)
+    const rcCurrency = typeof event.currency === 'string' ? event.currency.toUpperCase() : 'USD'
+    if (
+      rcCurrency === 'USD' &&
+      typeof event.price === 'number' &&
+      Number.isFinite(event.price)
+    ) {
       amountCents = Math.round(event.price * 100)
     }
   } else if (provider === 'lemonsqueezy') {
@@ -553,10 +568,20 @@ export const verifyPurchaseWebhook = onRequest({ cors: false }, async (req, res)
     const firstOrderItem = (attrs.first_order_item ?? {}) as Record<string, unknown>
 
     uid = sanitizeUid(customData.uid)
-    skuId = resolveAllowedSku(customData.sku_id ?? firstOrderItem.variant_name ?? firstOrderItem.product_name)
+    skuId = resolveAllowedSku(
+      customData.sku_id ?? firstOrderItem.variant_name ?? firstOrderItem.product_name
+    )
     txId = sanitizeTxId(`ls_${String(data.id ?? '')}`)
-    if (typeof attrs.total === 'number' && Number.isFinite(attrs.total)) {
-      amountCents = Math.round(attrs.total)
+    // Use pre-tax USD subtotal (`subtotal_usd` or `subtotal` when currency === 'USD') so VAT/sales tax on $4.99 is never rejected
+    const lsCurrency = typeof attrs.currency === 'string' ? attrs.currency.toUpperCase() : 'USD'
+    if (typeof attrs.subtotal_usd === 'number' && Number.isFinite(attrs.subtotal_usd)) {
+      amountCents = Math.round(attrs.subtotal_usd)
+    } else if (
+      lsCurrency === 'USD' &&
+      typeof attrs.subtotal === 'number' &&
+      Number.isFinite(attrs.subtotal)
+    ) {
+      amountCents = Math.round(attrs.subtotal)
     }
   } else if (provider === 'paddle') {
     const eventType = String(body.event_type ?? '')
@@ -568,14 +593,20 @@ export const verifyPurchaseWebhook = onRequest({ cors: false }, async (req, res)
     const customData = (data.custom_data ?? {}) as Record<string, unknown>
     const items = Array.isArray(data.items) ? (data.items as Array<Record<string, unknown>>) : []
     const firstPrice = (items[0]?.price ?? {}) as Record<string, unknown>
+    const firstProduct = (items[0]?.product ?? {}) as Record<string, unknown>
 
     uid = sanitizeUid(customData.uid)
-    skuId = resolveAllowedSku(customData.sku_id ?? firstPrice.name ?? firstPrice.id)
+    skuId = resolveAllowedSku(
+      customData.sku_id ?? firstPrice.name ?? firstProduct.name ?? firstPrice.id
+    )
     txId = sanitizeTxId(`paddle_${String(data.id ?? '')}`)
+    // Validate pre-tax subtotal only when transaction currency is USD so VAT/sales tax or JPY/EUR minor units don't false-reject
+    const paddleCurrency =
+      typeof data.currency_code === 'string' ? data.currency_code.toUpperCase() : 'USD'
     const details = (data.details ?? {}) as Record<string, unknown>
     const totals = (details.totals ?? {}) as Record<string, unknown>
-    if (totals.total !== undefined) {
-      const parsed = Number(totals.total)
+    if (paddleCurrency === 'USD' && totals.subtotal !== undefined) {
+      const parsed = Number(totals.subtotal)
       if (Number.isFinite(parsed)) amountCents = Math.round(parsed)
     }
   }
@@ -588,7 +619,7 @@ export const verifyPurchaseWebhook = onRequest({ cors: false }, async (req, res)
   }
 
   if (amountCents !== undefined && amountCents > MAX_PRICE_CENTS) {
-    res.status(400).json({ error: 'Amount exceeds $4.99 ethical price cap' })
+    res.status(400).json({ error: 'Pre-tax USD amount exceeds $4.99 ethical price cap' })
     return
   }
 

@@ -106,6 +106,7 @@ export function getCheckoutUrlForSku(
     if (cleanUid) {
       parsed.searchParams.set('checkout[custom][uid]', cleanUid)
     }
+    parsed.searchParams.set('checkout[custom][sku_id]', skuId)
     return parsed.toString()
   } catch {
     return null

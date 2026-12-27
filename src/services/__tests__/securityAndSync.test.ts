@@ -310,4 +310,60 @@ describe('Server-Wins Anti-Tamper Reconciliation & Cloud Sync', () => {
     expect(pulled?.entitlements?.hasCosmeticsVault).toBe(false)
     expect(pulled?.entitlements?.ownedPacks).toEqual([])
   })
+
+  it('preserves mobile & RevenueCat entitlement providers and binds checkout[custom][sku_id]', async () => {
+    const { getCheckoutUrlForSku } = await import('../monetizationService')
+    const url = getCheckoutUrlForSku('pack-royal-marble', 'uid_777', {
+      ...EMPTY_ENV,
+      VITE_CHECKOUT_URL_PACK_ROYAL_MARBLE: 'https://store.lemonsqueezy.com/buy/royal-marble',
+    })
+    expect(url).not.toBeNull()
+    const parsed = new URL(url!)
+    expect(parsed.searchParams.get('checkout[custom][uid]')).toBe('uid_777')
+    expect(parsed.searchParams.get('checkout[custom][sku_id]')).toBe('pack-royal-marble')
+
+    for (const provider of ['revenuecat', 'google-play', 'apple-appstore'] as const) {
+      const reconciled = reconcileServerEntitlements(undefined, {
+        hasClubPass: true,
+        hasCosmeticsVault: false,
+        ownedPacks: [],
+        provider,
+      })
+      expect(reconciled.entitlements.provider).toBe(provider)
+    }
+  })
+
+  it('populates hostUid and guestUid on multiplayer rooms for Firestore anti-hijack rules', async () => {
+    const { createMultiplayerRoom, joinMultiplayerRoom } = await import(
+      '../multiplayerRoomService'
+    )
+    const created = await createMultiplayerRoom({
+      mode: 'race',
+      seed: 'polish-room-seed',
+      plyCount: 6,
+      targetMode: 'spotlight',
+      players: {
+        'host-uid-1': {
+          uid: 'host-uid-1',
+          name: 'Host',
+          elo: 1200,
+          matchedCount: 0,
+          totalCount: 4,
+          proximityPoints: 0,
+          moves: 0,
+        },
+      },
+    })
+    expect(created.hostUid).toBe('host-uid-1')
+    expect(created.guestUid).toBeNull()
+
+    const joined = await joinMultiplayerRoom(created.roomCode, {
+      uid: 'guest-uid-2',
+      name: 'Guest',
+      elo: 1250,
+    })
+    expect(joined).not.toBeNull()
+    expect(joined?.hostUid).toBe('host-uid-1')
+    expect(joined?.guestUid).toBe('guest-uid-2')
+  })
 })
