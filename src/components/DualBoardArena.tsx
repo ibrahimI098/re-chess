@@ -79,6 +79,7 @@ import {
   type LastMoveAnnotation,
   type PremoveEntry,
 } from './ChessBoardView'
+import { useHasClubPass } from './CosmeticsContext'
 import { ViewModeToggle } from './ViewModeToggle'
 
 const BOARD_COLUMN_2D = 'w-full max-w-[min(660px,calc(100dvh-11rem))]'
@@ -377,11 +378,16 @@ export const DualBoardArena = memo(function DualBoardArena({
     replayOpen: boolean
     hideHandHoldingHints: boolean
     canPlayNext: boolean
+    historyLen: number
+    displayedPly: number
+    isReviewingTimeline: boolean
+    stepTimeline: (nextPly: number | null) => void
     showHint: () => void
     demoMove: () => void
     rewind: () => void
     playNext: () => void
   } | null>(null)
+  const hasClubPass = useHasClubPass()
   const [finalElapsedMs, setFinalElapsedMs] = useState<number | null>(null)
   const [clockResetNonce, setClockResetNonce] = useState(0)
   const [solved, setSolved] = useState(false)
@@ -1197,6 +1203,28 @@ export const DualBoardArena = memo(function DualBoardArena({
     title: puzzle.title,
   })
 
+  const matchAccuracyStats = useMemo(() => {
+    const scoredAnnotations = moveAnnotations.filter((a): a is LastMoveAnnotation => a !== null)
+    const brilliantCount = scoredAnnotations.filter((a) => a.badge === '!!').length
+    const inaccuracyCount = scoredAnnotations.filter((a) => a.badge === '?!').length
+    const extraMovesOverPar = Math.max(0, effectiveMoves - puzzle.parMoves)
+    if (scoredAnnotations.length === 0) {
+      const fallbackAcc = Math.max(60, Math.min(100, 100 - extraMovesOverPar * 6 - rewindsUsed * 4))
+      return { accuracyPct: fallbackAcc, brilliantCount }
+    }
+    const totalScore = scoredAnnotations.reduce((acc, ann) => {
+      if (ann.badge === '!!') return acc + 100
+      if (ann.badge === '!') return acc + 96
+      if (ann.badge === '✓') return acc + 94
+      return acc + 62
+    }, 0)
+    const rawAvg = totalScore / scoredAnnotations.length
+    const efficiencyPenalty = extraMovesOverPar * 2.5 + rewindsUsed * 3 + inaccuracyCount * 1.5
+    const bonus = Math.min(6, brilliantCount * 2)
+    const accuracyPct = Math.max(50, Math.min(100, Math.round(rawAvg - efficiencyPenalty + bonus)))
+    return { accuracyPct, brilliantCount }
+  }, [moveAnnotations, effectiveMoves, puzzle.parMoves, rewindsUsed])
+
   const buildShareCardParams = (): ShareCardParams => {
     const computedStars: 1 | 2 | 3 =
       effectiveMoves <= puzzle.parMoves ? 3 : effectiveMoves <= puzzle.parMoves + 3 ? 2 : 1
@@ -1219,6 +1247,9 @@ export const DualBoardArena = memo(function DualBoardArena({
       playerName: playerDisplayName?.trim() || undefined,
       architectTitle,
       isNewPersonalBest,
+      noWatermark: hasClubPass,
+      accuracyPct: matchAccuracyStats.accuracyPct,
+      brilliantCount: matchAccuracyStats.brilliantCount,
     }
   }
 
@@ -1317,13 +1348,25 @@ export const DualBoardArena = memo(function DualBoardArena({
     [activeHint]
   )
 
-  // Keyboard shortcuts: H = Hint, N = Play 1 Move, U = Rewind, Enter = Next Board (when solved)
+  // Move Timeline Replay (non-mutating view of move history)
+  const isReviewingTimeline =
+    reviewPlyIndex !== null && reviewPlyIndex < sanHistory.length
+  const displayedPly = isReviewingTimeline ? reviewPlyIndex : sanHistory.length
+
+  // Keyboard shortcuts: ArrowLeft/Right/Home/End = Move Replay, H = Hint, N = Play 1 Move, U = Rewind, Enter = Next Board
   shortcutRef.current = {
     solved,
     failed: Boolean(failed),
     replayOpen: replayIndex !== null,
     hideHandHoldingHints,
     canPlayNext: Boolean(solved && showPlayNextButton && onPlayNext),
+    historyLen: sanHistory.length,
+    displayedPly,
+    isReviewingTimeline,
+    stepTimeline: (nextPly: number | null) => {
+      soundEffects.playUiClick()
+      setReviewPlyIndex(nextPly)
+    },
     showHint: handleShowHint,
     demoMove: handleDemoMove,
     rewind: handleRewind,
@@ -1348,6 +1391,39 @@ export const DualBoardArena = memo(function DualBoardArena({
       const cur = shortcutRef.current
       if (!cur || cur.replayOpen) return
       if (document.querySelector('[role="dialog"]')) return
+
+      if (cur.historyLen > 0) {
+        if (e.key === 'ArrowLeft') {
+          if (cur.displayedPly > 0) {
+            e.preventDefault()
+            cur.stepTimeline(cur.displayedPly - 1)
+          }
+          return
+        }
+        if (e.key === 'ArrowRight') {
+          if (cur.isReviewingTimeline) {
+            e.preventDefault()
+            const next = cur.displayedPly + 1
+            cur.stepTimeline(next >= cur.historyLen ? null : next)
+          }
+          return
+        }
+        if (e.key === 'Home') {
+          if (cur.displayedPly > 0) {
+            e.preventDefault()
+            cur.stepTimeline(0)
+          }
+          return
+        }
+        if (e.key === 'End' || (e.key === 'Escape' && cur.isReviewingTimeline)) {
+          if (cur.isReviewingTimeline) {
+            e.preventDefault()
+            cur.stepTimeline(null)
+          }
+          return
+        }
+      }
+
       if (cur.canPlayNext && e.key === 'Enter') {
         if (target && (target.tagName === 'BUTTON' || target.tagName === 'A')) {
           return
@@ -1378,11 +1454,6 @@ export const DualBoardArena = memo(function DualBoardArena({
   const isRewindBlockedByBudget = Boolean(
     (singleSideColor || enforceSoloStakes) && moveBudget && effectiveMoves + 1 >= moveBudget
   )
-
-  // Move Timeline Replay (non-mutating view of move history)
-  const isReviewingTimeline =
-    reviewPlyIndex !== null && reviewPlyIndex < sanHistory.length
-  const displayedPly = isReviewingTimeline ? reviewPlyIndex : sanHistory.length
   const displayedChess = useMemo(
     () =>
       isReviewingTimeline
@@ -1607,6 +1678,15 @@ export const DualBoardArena = memo(function DualBoardArena({
                           {architectTitle}
                         </span>
                       )}
+                      <span
+                        data-testid="victory-accuracy-badge"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-teal-500/20 text-teal-200 border border-teal-400/45 tabular-nums"
+                      >
+                        💎 {matchAccuracyStats.accuracyPct}% Accuracy
+                        {matchAccuracyStats.brilliantCount > 0
+                          ? ` · ${matchAccuracyStats.brilliantCount}!!`
+                          : ''}
+                      </span>
                     </div>
                     <p className="text-xs font-medium text-[#c8ea94]">
                       {victoryPraise}

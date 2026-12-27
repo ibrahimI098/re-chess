@@ -5,12 +5,14 @@ export interface CosmeticsContextValue {
   environmentId: EnvironmentId
   ambientMood?: AmbientMoodId
   ambientVisualsEnabled?: boolean
+  hasClubPass?: boolean
 }
 
 export const CosmeticsContext = createContext<CosmeticsContextValue>({
   environmentId: 'studio',
   ambientMood: 'off',
   ambientVisualsEnabled: true,
+  hasClubPass: false,
 })
 
 export function useCosmeticsEnvironment(): EnvironmentId {
@@ -23,4 +25,8 @@ export function useCosmeticsAmbientMood(): AmbientMoodId {
 
 export function useCosmeticsAmbientVisuals(): boolean {
   return useContext(CosmeticsContext).ambientVisualsEnabled ?? true
+}
+
+export function useHasClubPass(): boolean {
+  return useContext(CosmeticsContext).hasClubPass ?? false
 }

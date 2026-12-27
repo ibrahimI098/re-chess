@@ -11,8 +11,10 @@ A modern chess board-recreation game built with React 19, TypeScript, Vite, Tail
 - **Material-Adaptive Audio & 12 Free Atmospheres (Zero Music):** Procedural WebAudio foley adapted to 6 board materials (wood, marble, stone, glass, metal, solid) plus 12 infinite zero-music ambient soundscapes (Rainy Window, Open Meadow, Cozy Fireplace, Quiet Café, Library Study, Ocean Shore, and more).
 - **Iconic Chess Styles & 2D/3D Parity:** 21 piece skins (including *Dubrovnik 1950* & *Bauhaus 1923*), 22 board themes (including free *Lichess Classic*), 8 lock-in VFX, and 10 3D environments with live try-before-you-buy preview and WCAG-verified contrast.
 - **Mobile-First UX:** Compact single-row header, thumb-friendly 5-tab bottom navigation + slide-up Modes sheet, collapsible Mobile Target Peek bar, and touch-friendly 2D/3D boards.
-- **Viral Sharing:** Native mobile Web Share (`navigator.share`), downloadable 720×900 Canvas PNG Score Cards, spoiler-free Wordle-style emoji cards, and subpath-safe Ghost Race & Custom Blueprint links.
-- **Verified Quality:** 121 automated Vitest tests across 11 test suites covering engine math, monetization pricing & unit economics, Story difficulty/latency benchmarks, audio synthesis, cosmetics contrast, viral sharing, services, 3D primitives, and full UI flows.
+- **GothamChess-Grade Board Craft:** Chained multi-move **Premoves** (up to 5 ahead with auto-execution), Desktop + Mobile multi-color **Tactical Arrows & Square Marking** (including L-shaped Knight arrows), live `!!` / `✓` / `?!` Move Quality Badges, and interactive **Move Timeline Replay** (`←` / `→` / `Live`).
+- **Viral Sharing:** Native mobile Web Share (`navigator.share`), downloadable 720×900 Canvas PNG Score Cards with Accuracy % & `!!` Brilliant Move badges (plus Clean Edition for Club Pass owners), spoiler-free Wordle-style emoji cards, and subpath-safe Ghost Race & Custom Blueprint links.
+- **Cross-Platform & Zero-Hack Security:** Offline-first PWA Service Worker (`public/sw.js`), Capacitor config for Google Play Store & Apple App Store (`capacitor.config.ts`), hardened CSP/HSTS headers (`firebase.json`, `public/_headers`), strict `firestore.rules`, and server-authoritative Cloud Functions (`functions/src/index.ts`). See [PUBLISHING.md](./PUBLISHING.md).
+- **Verified Quality:** 134 automated Vitest tests across 13 test suites covering engine math, premoves & board marking, anti-cheat & cloud sync, monetization pricing & unit economics, Story difficulty/latency benchmarks, audio synthesis, cosmetics contrast, viral sharing, services, 3D primitives, and full UI flows.
 
 ## Getting Started
 
@@ -26,7 +28,9 @@ npm run dev
 - `npm run dev` — Start the Vite dev server (use `npm run dev -- --host` to playtest from a phone on the same Wi-Fi).
 - `npm run build` — Type-check (`tsc -b`) and build the production bundle in `dist/`.
 - `npm run preview` — Preview the built `dist/` bundle locally.
-- `npm test` — Run all 121 Vitest tests (`vitest run`).
+- `npm test` — Run all 134 Vitest tests (`vitest run`).
+- `npm run cap:sync` — Build `dist/` and sync into native Android / iOS Capacitor projects.
+- `npm run deploy:rules` / `npm run deploy:functions` — Deploy Firestore security rules and server-authoritative Cloud Functions.
 
 ## Deployment
 

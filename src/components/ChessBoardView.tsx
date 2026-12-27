@@ -639,9 +639,9 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
     }
   }, [interactive, cancelActiveDrag])
 
-  // Escape key clears queued premoves or active premove selection
+  // Escape key clears queued premoves, active premove selection, or tactical Mark Mode
   useEffect(() => {
-    if (premoves.length === 0 && !premoveSelectedSq) return
+    if (premoves.length === 0 && !premoveSelectedSq && !markMode) return
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       if (premoveSelectedSq) {
@@ -651,11 +651,16 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
         e.preventDefault()
         soundEffects.playUiClick()
         onClearPremoves()
+        return
+      }
+      if (markMode) {
+        e.preventDefault()
+        setMarkMode(false)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [premoves.length, premoveSelectedSq, onClearPremoves])
+  }, [premoves.length, premoveSelectedSq, markMode, onClearPremoves])
 
   // Cleanup badge timers on unmount
   useEffect(() => {
@@ -1670,7 +1675,7 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
                 <span>Mark</span>
               </button>
 
-              <div className="flex items-center gap-1 pl-0.5" role="group" aria-label="Mark colors">
+              <div className="flex items-center gap-1.5 pl-0.5" role="group" aria-label="Mark colors">
                 {MARK_PALETTE.map((swatch) => {
                   const isActive = markColor === swatch.hex
                   return (
@@ -1685,7 +1690,7 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
                         if (!markMode) setMarkMode(true)
                       }}
                       style={{ backgroundColor: swatch.hex }}
-                      className={`w-4 h-4 rounded-full transition cursor-pointer touch-manipulation ${
+                      className={`w-4.5 h-4.5 rounded-full transition cursor-pointer touch-manipulation ${
                         isActive
                           ? 'ring-2 ring-white ring-offset-1 ring-offset-[#21201d] scale-110'
                           : 'opacity-70 hover:opacity-100'
@@ -1694,6 +1699,12 @@ function ChessBoardView2D(props: ChessBoardViewProps) {
                   )
                 })}
               </div>
+
+              {markMode && (
+                <span className="hidden sm:inline text-[10px] text-amber-200/80 pl-0.5 select-none">
+                  Tap square · drag arrow
+                </span>
+              )}
 
               {(markMode || hasTacticalMarks) && (
                 <button

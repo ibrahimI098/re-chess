@@ -398,9 +398,18 @@ export function App() {
       environmentId: profile.equippedEnvironment,
       ambientMood: profile.ambientMood ?? 'off',
       ambientVisualsEnabled: profile.ambientVisualsEnabled ?? true,
+      hasClubPass,
     }),
-    [profile.equippedEnvironment, profile.ambientMood, profile.ambientVisualsEnabled]
+    [profile.equippedEnvironment, profile.ambientMood, profile.ambientVisualsEnabled, hasClubPass]
   )
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (meta && activeUiTheme.previewBg) {
+      meta.content = activeUiTheme.previewBg
+    }
+  }, [activeUiTheme])
 
   return (
     <div className="min-h-[100dvh] chess-studio-bg text-stone-100 flex flex-col lg:flex-row">
