@@ -3,6 +3,10 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   ChevronUp,
   Clock,
   Download,
@@ -22,7 +26,16 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  memo,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { soundEffects } from '../audio/soundEffects'
 import { getBoardTheme } from '../config/cosmetics'
 import {
@@ -61,7 +74,11 @@ import {
   type ShareCardParams,
 } from '../utils/shareCardGenerator'
 import { CapturedPiecesStrip } from './CapturedPiecesStrip'
-import { ChessBoardView } from './ChessBoardView'
+import {
+  ChessBoardView,
+  type LastMoveAnnotation,
+  type PremoveEntry,
+} from './ChessBoardView'
 import { ViewModeToggle } from './ViewModeToggle'
 
 const BOARD_COLUMN_2D = 'w-full max-w-[min(660px,calc(100dvh-11rem))]'
@@ -376,6 +393,23 @@ export const DualBoardArena = memo(function DualBoardArena({
 
   const [replayIndex, setReplayIndex] = useState<number | null>(null)
   const [replayPlaying, setReplayPlaying] = useState(false)
+  const [reviewPlyIndex, setReviewPlyIndex] = useState<number | null>(null)
+  const [premoveQueue, setPremoveQueue] = useState<PremoveEntry[]>([])
+  const [moveAnnotations, setMoveAnnotations] = useState<Array<LastMoveAnnotation | null>>([])
+  const premoveTimerRef = useRef<number | null>(null)
+
+  const handleQueuePremove = useCallback(
+    (from: Square, to: Square, promotion?: PieceSymbol) => {
+      setPremoveQueue((prev) =>
+        prev.length >= 5 ? prev : [...prev, { from, to, promotion }]
+      )
+    },
+    []
+  )
+
+  const handleClearPremoves = useCallback(() => {
+    setPremoveQueue((prev) => (prev.length === 0 ? prev : []))
+  }, [])
 
   const effectiveGhostOverlay = lockGhostOverlay ? false : showGhostOverlay
   const boardSurface = getBoardTheme(boardThemeId).surface
@@ -402,6 +436,10 @@ export const DualBoardArena = memo(function DualBoardArena({
       window.clearTimeout(aiReplyTimerRef.current)
       aiReplyTimerRef.current = null
     }
+    if (premoveTimerRef.current !== null) {
+      window.clearTimeout(premoveTimerRef.current)
+      premoveTimerRef.current = null
+    }
     if (feedbackTimerRef.current !== null) {
       window.clearTimeout(feedbackTimerRef.current)
       feedbackTimerRef.current = null
@@ -412,6 +450,9 @@ export const DualBoardArena = memo(function DualBoardArena({
     setSanHistory([])
     setTimedMoves([])
     setLastMove(null)
+    setMoveAnnotations([])
+    setPremoveQueue([])
+    setReviewPlyIndex(null)
     lockStreakRef.current = 0
     setLockStreak(0)
     setSelectedPiece(null)
@@ -481,6 +522,9 @@ export const DualBoardArena = memo(function DualBoardArena({
       clearConfetti()
       if (aiReplyTimerRef.current !== null) {
         window.clearTimeout(aiReplyTimerRef.current)
+      }
+      if (premoveTimerRef.current !== null) {
+        window.clearTimeout(premoveTimerRef.current)
       }
       if (feedbackTimerRef.current !== null) {
         window.clearTimeout(feedbackTimerRef.current)
@@ -600,16 +644,56 @@ export const DualBoardArena = memo(function DualBoardArena({
     const addedFens: string[] = []
     const addedSans: string[] = []
     const addedTimed: TimedMove[] = []
+    const addedAnnotations: Array<LastMoveAnnotation | null> = []
     let latestMove: Move = movesToCommit[0]
     const nowElapsed = Date.now() - startTimeRef.current
 
     for (const req of movesToCommit) {
+      const beforeEval = evaluateTargetMatch(
+        nextChess,
+        evalPuzzle.targetFen,
+        evalPuzzle.targetMode,
+        evalPuzzle.targetSpecs
+      )
       const m = nextChess.move({ from: req.from, to: req.to, promotion: req.promotion })
       if (!m) break
       addedFens.push(nextChess.fen())
       addedSans.push(m.san)
       addedTimed.push({ san: m.san, ms: nowElapsed })
       latestMove = m
+
+      const afterEval = evaluateTargetMatch(
+        nextChess,
+        evalPuzzle.targetFen,
+        evalPuzzle.targetMode,
+        evalPuzzle.targetSpecs
+      )
+      const postFeasible = checkTargetFeasibility(
+        nextChess,
+        evalPuzzle.targetMode,
+        evalPuzzle.targetSpecs,
+        evalPuzzle.targetFen
+      ).feasible
+      const lockedTarget = afterEval.matchedCount > beforeEval.matchedCount
+      const lostTarget = afterEval.matchedCount < beforeEval.matchedCount
+      const keyTargetCapture =
+        Boolean(m.captured) &&
+        (evalPuzzle.targetSpecs.some((s) => s.square === m.to) ||
+          afterEval.proximityPoints > beforeEval.proximityPoints)
+
+      let annotation: LastMoveAnnotation
+      if (lockedTarget || keyTargetCapture) {
+        annotation = { square: m.to, badge: '!!', color: '#14b8a6' }
+      } else if (
+        !postFeasible ||
+        lostTarget ||
+        afterEval.proximityPoints < beforeEval.proximityPoints
+      ) {
+        annotation = { square: m.to, badge: '?!', color: '#f59e0b' }
+      } else {
+        annotation = { square: m.to, badge: '✓', color: '#22c55e' }
+      }
+      addedAnnotations.push(annotation)
     }
     if (addedSans.length === 0) return
 
@@ -620,6 +704,8 @@ export const DualBoardArena = memo(function DualBoardArena({
     setFenHistory(newFenHistory)
     setSanHistory(newSanHistory)
     setTimedMoves(newTimed)
+    setMoveAnnotations((prev) => [...prev, ...addedAnnotations])
+    setReviewPlyIndex(null)
     setLastMove({ from: latestMove.from, to: latestMove.to })
     setActiveHint(null)
     setNudge(initialCoachingBanner ?? null)
@@ -653,6 +739,7 @@ export const DualBoardArena = memo(function DualBoardArena({
 
     if (nextEval.isComplete) {
       settledRef.current = true
+      setPremoveQueue([])
       const finalPlayerMoves = singleSideColor
         ? newSanHistory.filter((_, idx) => (idx % 2 === 0 ? 'w' : 'b') === singleSideColor).length
         : newSanHistory.length
@@ -748,6 +835,7 @@ export const DualBoardArena = memo(function DualBoardArena({
       })
       if (outcome.status === 'failed') {
         settledRef.current = true
+        setPremoveQueue([])
         setFinalElapsedMs(nowElapsed)
         setFailed({ headline: outcome.headline, explanation: outcome.explanation })
         soundEffects.playDefeat()
@@ -808,6 +896,68 @@ export const DualBoardArena = memo(function DualBoardArena({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentFen, solved, failed, singleSideColor, evalPuzzle, opponentAggression])
+
+  // Auto-execute queued premove (~35ms) as soon as it becomes the player's turn
+  useEffect(() => {
+    if (!singleSideColor || solved || failed || settledRef.current) return
+    if (premoveQueue.length === 0) return
+    if (currentChess.turn() !== singleSideColor || currentChess.isGameOver()) return
+
+    const [nextPremove, ...rest] = premoveQueue
+    premoveTimerRef.current = window.setTimeout(() => {
+      premoveTimerRef.current = null
+      if (settledRef.current) return
+
+      if (blockSelfBreakingMoves) {
+        const check = isSelfBreakingMove(
+          currentChess,
+          nextPremove,
+          evalPuzzle,
+          singleSideColor
+        )
+        if (check.breaking) {
+          setPremoveQueue([])
+          soundEffects.playBlocked()
+          setNudge(
+            'Queued premove was cleared to protect your formation — choose your next move.'
+          )
+          return
+        }
+      }
+
+      const probe = buildChessFromHistory(startFen, sanHistory)
+      let validMove: Move | null = null
+      try {
+        validMove = probe.move({
+          from: nextPremove.from,
+          to: nextPremove.to,
+          promotion: nextPremove.promotion,
+        })
+      } catch {
+        validMove = null
+      }
+
+      if (!validMove) {
+        setPremoveQueue([])
+        soundEffects.playBlocked()
+        setNudge(
+          'Your queued premove was no longer legal after the opponent’s move — premoves cleared.'
+        )
+        return
+      }
+
+      setPremoveQueue(rest)
+      executeMove(nextPremove.from, nextPremove.to, nextPremove.promotion)
+    }, 35)
+
+    return () => {
+      if (premoveTimerRef.current !== null) {
+        window.clearTimeout(premoveTimerRef.current)
+        premoveTimerRef.current = null
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentFen, premoveQueue, singleSideColor, solved, failed, blockSelfBreakingMoves])
 
   const executeMove = (from: Square, to: Square, promotion?: PieceSymbol) => {
     if (solved || failed || settledRef.current) return
@@ -941,6 +1091,10 @@ export const DualBoardArena = memo(function DualBoardArena({
       window.clearTimeout(aiReplyTimerRef.current)
       aiReplyTimerRef.current = null
     }
+    if (premoveTimerRef.current !== null) {
+      window.clearTimeout(premoveTimerRef.current)
+      premoveTimerRef.current = null
+    }
 
     let targetLen = fenHistory.length - 1
     if (singleSideColor) {
@@ -971,6 +1125,9 @@ export const DualBoardArena = memo(function DualBoardArena({
     setFenHistory(trimmedFens)
     setSanHistory(trimmedSans)
     setTimedMoves((prev) => prev.slice(0, Math.max(0, targetLen - 1)))
+    setMoveAnnotations((prev) => prev.slice(0, trimmedSans.length))
+    setPremoveQueue([])
+    setReviewPlyIndex(null)
     setRewindsUsed((r) => r + 1)
     lockStreakRef.current = 0
     setLockStreak(0)
@@ -987,11 +1144,18 @@ export const DualBoardArena = memo(function DualBoardArena({
       window.clearTimeout(aiReplyTimerRef.current)
       aiReplyTimerRef.current = null
     }
+    if (premoveTimerRef.current !== null) {
+      window.clearTimeout(premoveTimerRef.current)
+      premoveTimerRef.current = null
+    }
     settledRef.current = false
     const resetFen = customBoardPositionFen ?? new Chess().fen()
     setFenHistory([resetFen])
     setSanHistory([])
     setTimedMoves([])
+    setMoveAnnotations([])
+    setPremoveQueue([])
+    setReviewPlyIndex(null)
     setLastMove(null)
     lockStreakRef.current = 0
     setLockStreak(0)
@@ -1214,6 +1378,30 @@ export const DualBoardArena = memo(function DualBoardArena({
   const isRewindBlockedByBudget = Boolean(
     (singleSideColor || enforceSoloStakes) && moveBudget && effectiveMoves + 1 >= moveBudget
   )
+
+  // Move Timeline Replay (non-mutating view of move history)
+  const isReviewingTimeline =
+    reviewPlyIndex !== null && reviewPlyIndex < sanHistory.length
+  const displayedPly = isReviewingTimeline ? reviewPlyIndex : sanHistory.length
+  const displayedChess = useMemo(
+    () =>
+      isReviewingTimeline
+        ? buildChessFromHistory(startFen, sanHistory.slice(0, reviewPlyIndex))
+        : currentChess,
+    [isReviewingTimeline, startFen, sanHistory, reviewPlyIndex, currentChess]
+  )
+  const displayedLastMove = useMemo(() => {
+    if (!isReviewingTimeline) return lastMove
+    if (reviewPlyIndex === 0) return null
+    const hist = displayedChess.history({ verbose: true })
+    const latest = hist[hist.length - 1]
+    return latest ? { from: latest.from, to: latest.to } : null
+  }, [isReviewingTimeline, lastMove, reviewPlyIndex, displayedChess])
+  const displayedAnnotation: LastMoveAnnotation | null = isReviewingTimeline
+    ? reviewPlyIndex > 0
+      ? (moveAnnotations[reviewPlyIndex - 1] ?? null)
+      : null
+    : (moveAnnotations[moveAnnotations.length - 1] ?? null)
 
   return (
     <div className="space-y-3">
@@ -1722,10 +1910,8 @@ export const DualBoardArena = memo(function DualBoardArena({
                 </div>
 
                 <ChessBoardView
-                  chess={currentChess}
-                  interactive={
-                    !solved && !failed && (!singleSideColor || currentChess.turn() === singleSideColor)
-                  }
+                  chess={displayedChess}
+                  interactive={!solved && !failed && !isReviewingTimeline}
                   orientation={singleSideColor ?? 'w'}
                   skinId={skinId}
                   whiteSkinId={whiteSideSkin}
@@ -1737,9 +1923,18 @@ export const DualBoardArena = memo(function DualBoardArena({
                   targetMode={evalPuzzle.targetMode}
                   targetSpecs={evalPuzzle.targetSpecs}
                   matchedSquares={matchEval.matchedSquares}
-                  hintSquares={memoHintSquares}
-                  lastMove={lastMove}
+                  hintSquares={isReviewingTimeline ? null : memoHintSquares}
+                  lastMove={displayedLastMove}
+                  lastMoveAnnotation={displayedAnnotation}
                   flowStreak={lockStreak}
+                  premoves={isReviewingTimeline ? [] : premoveQueue}
+                  premoveColor={
+                    !solved && !failed && !isReviewingTimeline
+                      ? (singleSideColor ?? null)
+                      : null
+                  }
+                  onQueuePremove={handleQueuePremove}
+                  onClearPremoves={handleClearPremoves}
                   onSelectPiece={(p) => setSelectedPiece(p)}
                   onAttemptMove={executeMove}
                   onNudge={(msg) => setNudge(msg)}
@@ -1768,14 +1963,14 @@ export const DualBoardArena = memo(function DualBoardArena({
                       />
                     )}
                     <CapturedPiecesStrip
-                      chess={currentChess}
+                      chess={displayedChess}
                       side={bottomColor}
                       whiteSkinId={whiteSideSkin}
                       blackSkinId={blackSideSkin}
                     />
                   </div>
                   <div className="flex items-center gap-2">
-                    {currentChess.inCheck() && (
+                    {displayedChess.inCheck() && (
                       <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold animate-pulse">
                         IN CHECK
                       </span>
@@ -1788,6 +1983,97 @@ export const DualBoardArena = memo(function DualBoardArena({
                     )}
                   </div>
                 </div>
+
+                {/* Compact Move Timeline Replay Bar (live & post-match, non-mutating) */}
+                {sanHistory.length > 0 && (
+                  <div
+                    data-testid="move-replay-bar"
+                    className={`${boardColumnClass} flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#21201d] border ${
+                      isReviewingTimeline
+                        ? 'border-sky-400/55 ring-1 ring-sky-400/25'
+                        : 'border-[#3d3b38]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="replay-first"
+                        aria-label="First move"
+                        disabled={displayedPly <= 0}
+                        onClick={() => {
+                          soundEffects.playUiClick()
+                          setReviewPlyIndex(0)
+                        }}
+                        className="inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-md bg-[#302e2b] hover:bg-[#3d3b38] disabled:opacity-35 text-stone-200 border border-[#4a4742] transition cursor-pointer touch-manipulation"
+                      >
+                        <ChevronsLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="replay-prev"
+                        aria-label="Previous move"
+                        disabled={displayedPly <= 0}
+                        onClick={() => {
+                          soundEffects.playUiClick()
+                          setReviewPlyIndex(Math.max(0, displayedPly - 1))
+                        }}
+                        className="inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-md bg-[#302e2b] hover:bg-[#3d3b38] disabled:opacity-35 text-stone-200 border border-[#4a4742] transition cursor-pointer touch-manipulation"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="replay-next"
+                        aria-label="Next move"
+                        disabled={!isReviewingTimeline}
+                        onClick={() => {
+                          soundEffects.playUiClick()
+                          const next = displayedPly + 1
+                          setReviewPlyIndex(next >= sanHistory.length ? null : next)
+                        }}
+                        className="inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-md bg-[#302e2b] hover:bg-[#3d3b38] disabled:opacity-35 text-stone-200 border border-[#4a4742] transition cursor-pointer touch-manipulation"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="replay-last"
+                        aria-label="Latest move"
+                        disabled={!isReviewingTimeline}
+                        onClick={() => {
+                          soundEffects.playUiClick()
+                          setReviewPlyIndex(null)
+                        }}
+                        className="inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-md bg-[#302e2b] hover:bg-[#3d3b38] disabled:opacity-35 text-stone-200 border border-[#4a4742] transition cursor-pointer touch-manipulation"
+                      >
+                        <ChevronsRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span
+                        data-testid="replay-counter"
+                        className="text-[11px] font-mono tabular-nums font-semibold text-stone-300"
+                      >
+                        Move {displayedPly} / {sanHistory.length}
+                      </span>
+                      {isReviewingTimeline && (
+                        <button
+                          type="button"
+                          data-testid="replay-live"
+                          onClick={() => {
+                            soundEffects.playUiClick()
+                            setReviewPlyIndex(null)
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#81b64c]/20 hover:bg-[#81b64c]/35 text-[#c8ea94] border border-[#81b64c]/55 text-[11px] font-bold transition cursor-pointer touch-manipulation"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#a3d160]" />
+                          Live
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </>
             )
           })()}
@@ -1978,24 +2264,40 @@ export const DualBoardArena = memo(function DualBoardArena({
                 {moveRows.map((row, idx) => {
                   const whitePlyIdx = idx * 2
                   const blackPlyIdx = idx * 2 + 1
-                  const lastPlyIdx = sanHistory.length - 1
+                  const activePlyIdx = displayedPly - 1
                   return (
                     <div key={row.moveNum} className="grid grid-cols-12 px-2.5 py-1.5 items-center">
                       <span className="col-span-2 text-stone-500">{row.moveNum}.</span>
-                      <span
-                        className={`col-span-5 text-white font-semibold px-1 py-0.5 ${
-                          whitePlyIdx === lastPlyIdx ? 'bg-[#81b64c]/20 rounded' : ''
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEffects.playUiClick()
+                          const targetPly = whitePlyIdx + 1
+                          setReviewPlyIndex(targetPly >= sanHistory.length ? null : targetPly)
+                        }}
+                        className={`col-span-5 text-left text-white font-semibold px-1 py-0.5 rounded hover:bg-[#302e2b] cursor-pointer transition ${
+                          whitePlyIdx === activePlyIdx ? 'bg-[#81b64c]/25' : ''
                         }`}
                       >
                         {row.white}
-                      </span>
-                      <span
-                        className={`col-span-5 text-stone-300 px-1 py-0.5 ${
-                          blackPlyIdx === lastPlyIdx ? 'bg-[#81b64c]/20 rounded text-white font-semibold' : ''
-                        }`}
-                      >
-                        {row.black ?? ''}
-                      </span>
+                      </button>
+                      {row.black ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEffects.playUiClick()
+                            const targetPly = blackPlyIdx + 1
+                            setReviewPlyIndex(targetPly >= sanHistory.length ? null : targetPly)
+                          }}
+                          className={`col-span-5 text-left text-stone-300 px-1 py-0.5 rounded hover:bg-[#302e2b] cursor-pointer transition ${
+                            blackPlyIdx === activePlyIdx ? 'bg-[#81b64c]/25 text-white font-semibold' : ''
+                          }`}
+                        >
+                          {row.black}
+                        </button>
+                      ) : (
+                        <span className="col-span-5 px-1 py-0.5" />
+                      )}
                     </div>
                   )
                 })}

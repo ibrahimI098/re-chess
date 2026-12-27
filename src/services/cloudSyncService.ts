@@ -1,5 +1,9 @@
 import type { ChessAccountClaim, LeaderboardEntry, PlayerProfile } from '../types/game'
 import { validateChessUsername } from './eloSyncService'
+import {
+  reconcileServerEntitlements,
+  stripProtectedServerFields,
+} from './entitlementIntegrity'
 import { loadFirebaseServices } from './firebaseClient'
 
 const LOCAL_ACCOUNTS_KEY = 'rechess_accounts_v1'
@@ -564,7 +568,12 @@ export async function loginAccount(
     const cred = await signInWithEmailAndPassword(services.auth, cleanEmail, password)
     const snap = await getDoc(doc(services.db, 'users', cred.user.uid))
     if (snap.exists()) {
-      return snap.data() as PlayerProfile
+      const remote = snap.data() as PlayerProfile
+      const { entitlements } = reconcileServerEntitlements(undefined, remote.entitlements)
+      return {
+        ...remote,
+        entitlements,
+      }
     }
     return createBaseGuestProfile({
       uid: cred.user.uid,
@@ -600,7 +609,15 @@ export async function loginWithGoogle(
   const cred = await signInWithPopup(services.auth, provider)
   const snap = await getDoc(doc(services.db, 'users', cred.user.uid))
   if (snap.exists()) {
-    return snap.data() as PlayerProfile
+    const remote = snap.data() as PlayerProfile
+    const { entitlements } = reconcileServerEntitlements(
+      currentProfile.entitlements,
+      remote.entitlements
+    )
+    return {
+      ...remote,
+      entitlements,
+    }
   }
   const googleDisplayName = (cred.user.displayName || 'Google Architect').slice(0, 40)
   const migratedLink = await applyUidMigration(
@@ -658,7 +675,13 @@ export async function logoutAccount(): Promise<PlayerProfile> {
   return createBaseGuestProfile()
 }
 
-export async function syncProfileToBackend(profile: PlayerProfile): Promise<void> {
+/**
+ * Pushes non-privileged client profile fields to Firestore.
+ * NEVER writes server-authoritative fields (`entitlements`, `verifiedPurchases`,
+ * `serverWallet`, `antiCheatFlags`) so client syncs cannot tamper with purchases
+ * and always comply with production Firestore security rules.
+ */
+export async function pushProfileToCloud(profile: PlayerProfile): Promise<void> {
   // Always update local account store if email-backed
   if (profile.email) {
     const emailKey = profile.email.toLowerCase()
@@ -676,7 +699,9 @@ export async function syncProfileToBackend(profile: PlayerProfile): Promise<void
   if (services.mode === 'firebase-cloud' && services.db && services.sdk) {
     try {
       const { doc, setDoc } = services.sdk.firestore
-      const cleanProfile = stripUndefinedDeep(profile)
+      const cleanProfile = stripProtectedServerFields(
+        stripUndefinedDeep(profile) as unknown as Record<string, unknown>
+      )
       await setDoc(doc(services.db, 'users', profile.uid), cleanProfile, { merge: true })
       const lbEntry: LeaderboardEntry = stripUndefinedDeep({
         uid: profile.uid,
@@ -694,6 +719,60 @@ export async function syncProfileToBackend(profile: PlayerProfile): Promise<void
       // Graceful offline/permission-rule tolerance
     }
   }
+}
+
+/**
+ * Pulls a player's cloud profile from Firestore and reconciles entitlements using
+ * server-wins anti-tamper logic (wiping any locally forged entitlements).
+ */
+export async function pullProfileFromCloud(
+  uid: string,
+  localProfile?: PlayerProfile
+): Promise<PlayerProfile | null> {
+  const cleanUid = uid.trim()
+  if (!cleanUid) return null
+
+  const services = await loadFirebaseServices()
+  if (services.mode !== 'firebase-cloud' || !services.db || !services.sdk) {
+    return null
+  }
+
+  try {
+    const { doc, getDoc } = services.sdk.firestore
+    const snap = await getDoc(doc(services.db, 'users', cleanUid))
+    if (!snap.exists()) {
+      return null
+    }
+    const remote = snap.data() as PlayerProfile
+    const { entitlements } = reconcileServerEntitlements(
+      localProfile?.entitlements,
+      remote.entitlements
+    )
+    const merged: PlayerProfile = {
+      ...(localProfile ?? createBaseGuestProfile({ uid: cleanUid })),
+      ...remote,
+      uid: cleanUid,
+      entitlements,
+    }
+    if (merged.email) {
+      const emailKey = merged.email.toLowerCase()
+      const accounts = loadLocalAccounts()
+      const existing = Object.prototype.hasOwnProperty.call(accounts, emailKey)
+        ? accounts[emailKey]
+        : undefined
+      if (existing) {
+        accounts[emailKey] = { ...existing, profile: merged }
+        saveLocalAccounts(accounts)
+      }
+    }
+    return merged
+  } catch {
+    return null
+  }
+}
+
+export async function syncProfileToBackend(profile: PlayerProfile): Promise<void> {
+  return pushProfileToCloud(profile)
 }
 
 function isBetterDailyScore(

@@ -46,6 +46,10 @@ export interface ShareCardParams {
   downloadPngFallback?: boolean
   /** Club Pass perk: omit promotional URL footer and render a minimal clean edition mark */
   noWatermark?: boolean
+  /** Optional GothamChess-style move accuracy percentage (0..100) */
+  accuracyPct?: number
+  /** Optional count of Brilliant (!!) moves played */
+  brilliantCount?: number
 }
 
 export interface ShareResult {
@@ -160,10 +164,35 @@ function buildSpoilerFreeEmojiGrid(
   )
 }
 
+function formatAccuracyBrilliantBadge(
+  accuracyPct?: number,
+  brilliantCount?: number
+): { label: string; hasBrilliant: boolean } | null {
+  const hasAccuracy = typeof accuracyPct === 'number' && Number.isFinite(accuracyPct)
+  const clampedAcc = hasAccuracy ? Math.max(0, Math.min(100, Math.round(accuracyPct))) : null
+  const cleanBrilliant =
+    typeof brilliantCount === 'number' && Number.isFinite(brilliantCount)
+      ? Math.max(0, Math.floor(brilliantCount))
+      : 0
+  const hasBrilliant = cleanBrilliant > 0
+
+  if (clampedAcc !== null && hasBrilliant) {
+    return { label: `${clampedAcc}% Accuracy · ${cleanBrilliant}!!`, hasBrilliant: true }
+  }
+  if (clampedAcc !== null) {
+    return { label: `${clampedAcc}% Accuracy`, hasBrilliant: false }
+  }
+  if (hasBrilliant) {
+    return { label: `${cleanBrilliant}!! Brilliant`, hasBrilliant: true }
+  }
+  return null
+}
+
 /**
  * Generates a crisp, spoiler-free Wordle-style emoji share card containing
  * mode, opening/title (+ ECO), Moves X / Par Y, stars, optional streak,
- * 4×4 silhouette emoji grid, and clean subpath-safe URL.
+ * optional Accuracy / Brilliant (!!) badge, 4×4 silhouette emoji grid,
+ * and clean subpath-safe URL.
  */
 export function buildWordleShareText(params: ShareCardParams): string {
   const modeLabel = formatModeLabel(params)
@@ -183,6 +212,7 @@ export function buildWordleShareText(params: ShareCardParams): string {
       : ''
   const pbSuffix = params.isNewPersonalBest ? ' · ★ NEW PB!' : ''
   const cleanTitle = params.architectTitle?.trim()
+  const accuracyBadge = formatAccuracyBrilliantBadge(params.accuracyPct, params.brilliantCount)
 
   const gridLines = buildSpoilerFreeEmojiGrid(
     params.targetSpecs,
@@ -196,10 +226,12 @@ export function buildWordleShareText(params: ShareCardParams): string {
     `♟️ Re:Chess · ${modeLabel}${badgeSuffix}`,
     `${displayTitle}${ecoSuffix}`,
     `Moves ${params.moves} / Par ${params.parMoves} · ${starGlyphs}${timeSuffix}${streakSuffix}${pbSuffix}`,
-    '',
-    ...gridLines,
-    '',
   ]
+  if (accuracyBadge) {
+    const prefix = accuracyBadge.hasBrilliant ? '💎' : '🎯'
+    lines.push(`${prefix} ${accuracyBadge.label}`)
+  }
+  lines.push('', ...gridLines, '')
   if (cleanTitle) {
     lines.push(`🏅 ${cleanTitle}`)
   }
@@ -548,10 +580,13 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
     }
 
     // 5. Star Rating Row (+ Optional Golden "★ NEW PB!" Chip)
-    const starY = 696
+    const accuracyBadge = formatAccuracyBrilliantBadge(params.accuracyPct, params.brilliantCount)
+    const starY = accuracyBadge ? 680 : 696
     const starSpacing = 54
     const starStartX = CARD_WIDTH / 2 - starSpacing
-    ctx.font = '46px "Segoe UI Symbol", "DejaVu Sans", system-ui, sans-serif'
+    ctx.font = accuracyBadge
+      ? '40px "Segoe UI Symbol", "DejaVu Sans", system-ui, sans-serif'
+      : '46px "Segoe UI Symbol", "DejaVu Sans", system-ui, sans-serif'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     for (let i = 0; i < 3; i++) {
@@ -584,8 +619,39 @@ export async function renderShareCardPng(params: ShareCardParams): Promise<Blob 
       ctx.fillText(pbLabel, pbX + pbW / 2, starY + 1)
     }
 
+    // 5b. Optional GothamChess-style Accuracy + !! Brilliant Badge Pill
+    if (accuracyBadge) {
+      const badgePrefix = accuracyBadge.hasBrilliant ? '💎 ' : '🎯 '
+      const pillText = `${badgePrefix}${accuracyBadge.label}`
+      ctx.font = '800 15px "JetBrains Mono", ui-monospace, monospace'
+      const safePillText = truncateText(ctx, pillText, CARD_WIDTH - 140)
+      const accW = Math.min(
+        CARD_WIDTH - 120,
+        Math.max(180, (ctx.measureText?.(safePillText).width ?? 180) + 38)
+      )
+      const accH = 32
+      const accX = (CARD_WIDTH - accW) / 2
+      const accY = 708
+
+      drawRoundedRect(ctx, accX, accY, accW, accH, 16)
+      ctx.fillStyle = accuracyBadge.hasBrilliant
+        ? 'rgba(34, 211, 238, 0.16)'
+        : 'rgba(16, 185, 129, 0.16)'
+      ctx.fill()
+      ctx.lineWidth = 1.5
+      ctx.strokeStyle = accuracyBadge.hasBrilliant
+        ? 'rgba(34, 211, 238, 0.65)'
+        : 'rgba(52, 211, 153, 0.55)'
+      ctx.stroke()
+
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillStyle = accuracyBadge.hasBrilliant ? '#67e8f9' : '#6ee7b7'
+      ctx.fillText(safePillText, CARD_WIDTH / 2, accY + accH / 2 + 1)
+    }
+
     // 6. Moves vs Par Pill (+ Time chip if available)
-    const pillY = 740
+    const pillY = accuracyBadge ? 752 : 740
     const pillH = 54
     const delta = params.moves - params.parMoves
     const deltaText =

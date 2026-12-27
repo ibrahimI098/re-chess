@@ -468,4 +468,56 @@ describe('shareCardGenerator (Wordle text cards, PNG rendering & native share)',
     expect(res.method).toBe('failed')
     expect(res.text).toContain('Re:Chess')
   })
+
+  it('includes GothamChess-style Accuracy and !! Brilliant badge in buildWordleShareText when provided', () => {
+    const withBoth = buildWordleShareText({
+      ...SAMPLE_SHARE_PARAMS,
+      accuracyPct: 96.4,
+      brilliantCount: 2,
+    })
+    expect(withBoth).toContain('💎 96% Accuracy · 2!!')
+
+    const accuracyOnly = buildWordleShareText({
+      ...SAMPLE_SHARE_PARAMS,
+      accuracyPct: 105,
+      brilliantCount: 0,
+    })
+    expect(accuracyOnly).toContain('🎯 100% Accuracy')
+    expect(accuracyOnly).not.toContain('!!')
+
+    const brilliantOnly = buildWordleShareText({
+      ...SAMPLE_SHARE_PARAMS,
+      brilliantCount: 1,
+    })
+    expect(brilliantOnly).toContain('💎 1!! Brilliant')
+
+    const withoutEither = buildWordleShareText(SAMPLE_SHARE_PARAMS)
+    expect(withoutEither).not.toContain('Accuracy')
+    expect(withoutEither).not.toContain('!!')
+  })
+
+  it('renders the Accuracy + !! Brilliant badge pill onto the 720x900 Canvas PNG card', async () => {
+    const mockCtx = createMockCanvasContext()
+    const fakeBlob = new Blob(['png-bytes'], { type: 'image/png' })
+
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      mockCtx as unknown as CanvasRenderingContext2D
+    )
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb) => {
+      cb(fakeBlob)
+    })
+
+    const blob = await renderShareCardPng({
+      ...SAMPLE_SHARE_PARAMS,
+      accuracyPct: 96,
+      brilliantCount: 2,
+    })
+
+    expect(blob).toBe(fakeBlob)
+    expect(mockCtx.fillText).toHaveBeenCalledWith(
+      '💎 96% Accuracy · 2!!',
+      360,
+      expect.any(Number)
+    )
+  })
 })

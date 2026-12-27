@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Coins,
   Crown,
   ExternalLink,
@@ -11,6 +12,7 @@ import {
   HeartHandshake,
   Lock,
   Palette,
+  RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -41,8 +43,11 @@ import {
 import { RARITY_META } from '../config/rarity'
 import { getSurfaceOverlayStyle } from '../config/surfaces'
 import {
+  detectBillingPlatform,
   isLiveCheckoutConfigured,
+  isPreviewUnlockAllowed,
   launchCheckoutOrPreview,
+  restorePurchases,
 } from '../services/monetizationService'
 import type {
   BoardThemeId,
@@ -165,6 +170,15 @@ export function StoreView({
 }: StoreViewProps) {
   const activeEntitlements = entitlements ?? profile.entitlements
   const liveCheckoutReady = useMemo(() => isLiveCheckoutConfigured(), [])
+  const previewUnlockAllowed = useMemo(() => isPreviewUnlockAllowed(), [])
+  const billingPlatform = useMemo(() => detectBillingPlatform(), [])
+  const billingPlatformLabel =
+    billingPlatform === 'android-play'
+      ? 'Google Play'
+      : billingPlatform === 'ios-appstore'
+        ? 'Apple App Store'
+        : 'Web'
+  const [restoringPurchases, setRestoringPurchases] = useState(false)
   const [activeCategory, setActiveCategory] = useState<StoreCategory>('pieces')
   const [filterMode, setFilterMode] = useState<FilterMode>('all')
   const [sortMode, setSortMode] = useState<SortMode>('rarity')
@@ -530,6 +544,23 @@ export function StoreView({
     [activeEntitlements]
   )
 
+  const handleRestorePurchases = async () => {
+    if (restoringPurchases) return
+    soundEffects.playUiClick()
+    setRestoringPurchases(true)
+    try {
+      const result = await restorePurchases(profile.uid)
+      if (result.restored) {
+        soundEffects.playCoinClaim()
+      }
+      setToastMsg(result.message)
+    } catch {
+      setToastMsg('Could not reach Re:Chess cloud right now. Please try again in a moment.')
+    } finally {
+      setRestoringPurchases(false)
+    }
+  }
+
   const handlePurchaseSku = (skuId: MonetizationSkuId) => {
     const product = getProductById(skuId)
     const priceInfo = getEffectivePriceCents(skuId, activeEntitlements)
@@ -543,6 +574,14 @@ export function StoreView({
     if (launch.mode === 'live-redirect') {
       soundEffects.playUiClick()
       setToastMsg(`Opening secure checkout for ${product.shortName} (${formatUsdCents(priceInfo.priceCents)})...`)
+      return
+    }
+
+    if (!previewUnlockAllowed) {
+      soundEffects.playBlocked()
+      setToastMsg(
+        `Server-verified checkout is required on ${billingPlatformLabel}. Sign in or tap Restore Purchases to sync your account.`
+      )
       return
     }
 
@@ -592,30 +631,54 @@ export function StoreView({
               <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#81b64c]/20 border border-[#81b64c]/50 text-[#a3d160]">
                 All ≤ $4.99 · No Subscriptions · 0 Ads
               </span>
+              {!previewUnlockAllowed && (
+                <span
+                  data-testid="store-server-verified-badge"
+                  className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/40 text-sky-200"
+                >
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  Server-Verified Account Sync (Web · iOS · Android)
+                </span>
+              )}
             </div>
             <p className="text-xs text-stone-300 leading-relaxed">
               No subscriptions. No ads. Nothing over $4.99. Everything gameplay-related is free forever.
             </p>
           </div>
 
-          <button
-            type="button"
-            data-testid="store-fair-play-pledge-btn"
-            onClick={() => {
-              soundEffects.playUiClick()
-              if (onOpenLegal) {
-                onOpenLegal('pledge')
-              } else {
-                setToastMsg(
-                  '100% Fair Play Pledge: Zero ads, zero subscriptions, nothing over $4.99, and all gameplay is free forever.'
-                )
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-[#21201d] hover:bg-[#3d3b38] border border-emerald-400/35 text-emerald-200 text-xs font-bold transition cursor-pointer shrink-0"
-          >
-            <HeartHandshake className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-            100% Fair Play Pledge
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="store-restore-purchases-btn"
+              disabled={restoringPurchases}
+              onClick={handleRestorePurchases}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-[#21201d] hover:bg-[#3d3b38] border border-[#4a4742] text-stone-200 text-xs font-bold transition cursor-pointer disabled:opacity-60 shrink-0"
+            >
+              <RotateCcw
+                className={`w-3.5 h-3.5 text-amber-300 shrink-0 ${restoringPurchases ? 'animate-spin' : ''}`}
+              />
+              {restoringPurchases ? 'Restoring...' : 'Restore Purchases'}
+            </button>
+
+            <button
+              type="button"
+              data-testid="store-fair-play-pledge-btn"
+              onClick={() => {
+                soundEffects.playUiClick()
+                if (onOpenLegal) {
+                  onOpenLegal('pledge')
+                } else {
+                  setToastMsg(
+                    '100% Fair Play Pledge: Zero ads, zero subscriptions, nothing over $4.99, and all gameplay is free forever.'
+                  )
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-[#21201d] hover:bg-[#3d3b38] border border-emerald-400/35 text-emerald-200 text-xs font-bold transition cursor-pointer shrink-0"
+            >
+              <HeartHandshake className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              100% Fair Play Pledge
+            </button>
+          </div>
         </div>
 
         {/* 2-Card Flagship Banner: Re:Chess Club Lifetime + Complete Cosmetics Vault */}
@@ -749,6 +812,11 @@ export function StoreView({
                       <ExternalLink className="w-3.5 h-3.5" />
                       Unlock Forever ({effectiveLabel})
                     </>
+                  ) : !previewUnlockAllowed ? (
+                    <>
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Server-Verified Checkout ({effectiveLabel})
+                    </>
                   ) : (
                     <>
                       <Sparkles className="w-3.5 h-3.5" />
@@ -759,6 +827,20 @@ export function StoreView({
               </div>
             )
           })}
+        </div>
+
+        {/* Cross-Platform Account Sync Note */}
+        <div
+          data-testid="store-cross-platform-sync-note"
+          className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#3d3b38]/60 text-[11px] text-stone-400"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <Cloud className="w-3.5 h-3.5 text-[#81b64c] shrink-0" />
+            One Re:Chess Account — purchases &amp; progress sync automatically across Web, Google Play, and Apple App Store.
+          </span>
+          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#21201d] border border-[#3d3b38] text-stone-300 shrink-0">
+            Storefront: {billingPlatformLabel}
+          </span>
         </div>
       </div>
 
@@ -852,7 +934,9 @@ export function StoreView({
                       ? 'Owned Forever ✓'
                       : liveCheckoutReady
                         ? `Unlock ${packPriceLabel}`
-                        : `Preview Unlock (${packPriceLabel})`}
+                        : !previewUnlockAllowed
+                          ? `Checkout ${packPriceLabel}`
+                          : `Preview Unlock (${packPriceLabel})`}
                   </button>
                 </div>
               </div>

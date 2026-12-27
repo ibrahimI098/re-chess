@@ -11,3 +11,25 @@ createRoot(document.getElementById('root')!).render(
     </AppErrorBoundary>
   </StrictMode>
 )
+
+if (import.meta.env.PROD && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  try {
+    const registerSw = () => {
+      try {
+        navigator.serviceWorker.register('./sw.js').catch(() => {
+          // Ignore SW registration failures in restricted webviews or offline contexts
+        })
+      } catch {
+        // Ignore synchronous errors in restricted environments
+      }
+    }
+
+    if (typeof window !== 'undefined' && document.readyState !== 'complete') {
+      window.addEventListener('load', registerSw, { once: true })
+    } else {
+      registerSw()
+    }
+  } catch {
+    // Never break app startup in tests or restricted webviews
+  }
+}

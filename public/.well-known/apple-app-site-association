@@ -1,0 +1,44 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appIDs": [
+          "REPLACE_WITH_APPLE_TEAM_ID.com.rechess.studio"
+        ],
+        "components": [
+          {
+            "/": "/*",
+            "?": {
+              "ghost": "*"
+            },
+            "comment": "Open shared Re:Chess Ghost Race links directly in the native app"
+          },
+          {
+            "/": "/*",
+            "?": {
+              "bp": "*"
+            },
+            "comment": "Open shared Re:Chess Custom Blueprint links directly in the native app"
+          },
+          {
+            "/": "/*",
+            "?": {
+              "room": "*"
+            },
+            "comment": "Open shared Re:Chess Co-op & Tournament Royale room invites"
+          },
+          {
+            "/": "/re-chess/*",
+            "comment": "Support subpath-hosted Re:Chess links"
+          }
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": [
+      "REPLACE_WITH_APPLE_TEAM_ID.com.rechess.studio"
+    ]
+  }
+}
